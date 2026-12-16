@@ -1,3 +1,28 @@
-# Oner-pdf
+# HARSH PDF
 
-Initial repository setup for Zip2Git.
+Liquid Glass PDF library, reader and editor for Android 12+ (Jetpack Compose + Glasmio 0.1.6).
+
+## APK banane ka tarika (GitHub)
+1. Is folder ke **andar ki saari files** apne GitHub repo me upload karo (zip nahi, files/folders).
+2. Repo → **Actions** → *Build HARSH PDF APK* → **Run workflow** (push par apne aap bhi chalta hai).
+3. Run poora hone par neeche **Artifacts → HARSH-PDF-apk** download karo, `app-release.apk` install karo.
+   (APK debug key se signed hai, isliye seedha install ho jaati hai.)
+
+Agar build fail ho, Actions ka error text copy karke bhej do, main fix kar dunga.
+
+## Pehli baar chalane par
+App ek baar **“All files access”** maangti hai. Isse hi saare PDFs apne aap library me aate hain aur
+delete/rename bina har baar system prompt ke chalte hain. Permission na do to bhi **Open a PDF** se
+single PDF dekh/edit sakte ho.
+
+## Layout
+- `app/` – HARSH PDF source (`com.harsh.pdf`)
+- `glasmio/` – Glasmio 0.1.6 modules (Apache-2.0, source me vendored). Ek chhota patch:
+  `glasmio-icons/.../SfSymbol.kt` me `Folder`, `FolderFilled`, `WrenchScrewdriver`,
+  `WrenchScrewdriverFilled` add kiye gaye (dock icons ke liye).
+- `scripts/`, `licenses/`, `GLASMIO-LICENSE`, `GLASMIO-THIRD_PARTY_NOTICES.md` – Glasmio ke build/legal files
+
+## Dependencies
+- Glasmio 0.1.6 (Apache-2.0), SFCompose (Apache-2.0)
+- `com.tom-roush:pdfbox-android:2.0.27.0` (Apache-2.0) – merge/split/rotate/reorder/watermark/page numbers/encrypt/annotation burn-in
+- `androidx.activity:activity-compose`, `kotlinx-coroutines-android`
