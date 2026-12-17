@@ -46,8 +46,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -338,7 +340,7 @@ fun HarshLogo(size: androidx.compose.ui.unit.Dp = 30.dp) {
 @Composable
 fun BoxScope.GlassBanner(banner: Banner?, onDismiss: (Long) -> Unit) {
     val colors = GlasmioTheme.colors
-    var last by remember { androidx.compose.runtime.mutableStateOf<Banner?>(null) }
+    var last by remember { mutableStateOf<Banner?>(null) }
     if (banner != null) last = banner
     LaunchedEffect(banner?.id) {
         val b = banner ?: return@LaunchedEffect
