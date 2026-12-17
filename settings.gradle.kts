@@ -1,4 +1,8 @@
 pluginManagement {
+    // Kotlin version comes from gradle.properties, or -PkotlinVersion / ORG_GRADLE_PROJECT_kotlinVersion
+    // (the GitHub workflow picks a version that really exists on Maven Central).
+    val kotlinVersion = providers.gradleProperty("kotlinVersion").get()
+    plugins { id("org.jetbrains.kotlin.plugin.compose") version kotlinVersion }
     repositories { google(); mavenCentral(); gradlePluginPortal() }
 }
 dependencyResolutionManagement {

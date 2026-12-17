@@ -23,6 +23,19 @@ jobs:
           cmdline-tools-version: 15859902
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
+      - name: Pick a Kotlin version that exists on Maven Central
+        run: |
+          META=$(curl -fsSL https://repo1.maven.org/maven2/org/jetbrains/kotlin/plugin/compose/org.jetbrains.kotlin.plugin.compose.gradle.plugin/maven-metadata.xml || true)
+          VERSIONS=$(echo "$META" | grep -o '<version>[^<]*</version>' | sed -E 's/<\/?version>//g' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V || true)
+          echo "Newest stable Kotlin compose plugin versions:"; echo "$VERSIONS" | tail -8
+          if echo "$VERSIONS" | grep -qx '2.4.21'; then CHOSEN=2.4.21
+          else
+            CHOSEN=$(echo "$VERSIONS" | grep -E '^2\.4\.' | tail -1 || true)
+            [ -z "$CHOSEN" ] && CHOSEN=$(echo "$VERSIONS" | tail -1)
+          fi
+          [ -z "$CHOSEN" ] && CHOSEN=2.4.21
+          echo "Using Kotlin $CHOSEN"
+          echo "ORG_GRADLE_PROJECT_kotlinVersion=$CHOSEN" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@v4
       - run: sdkmanager 'platforms;android-37.1' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
       - run: chmod +x gradlew
