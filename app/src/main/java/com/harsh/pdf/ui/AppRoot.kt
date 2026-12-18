@@ -433,7 +433,7 @@ fun AppRoot(vm: LibraryVm) {
 
             // ---------------------------------------------------------- feedback (always on top)
             GlassBanner(vm.banner) { vm.dismissBanner(it) }
-            BusyOverlay(vm.busy)
+            BusyOverlay(vm.busyText)
         }
     }
 }

@@ -65,7 +65,7 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
 
     // ---- feedback
     var banner by mutableStateOf<Banner?>(null); private set
-    var busy by mutableStateOf<String?>(null); private set
+    var busyText by mutableStateOf<String?>(null); private set
     var pendingSystemDelete by mutableStateOf<PendingIntent?>(null)
     private var pendingDeleteCount = 0
 
@@ -230,9 +230,9 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
     fun deleteDocs(paths: List<String>) {
         if (paths.isEmpty()) return
         scope.launch {
-            busy = "Deleting…"
+            busyText = "Deleting…"
             val result = withContext(Dispatchers.IO) { FileOps.delete(getApplication(), paths) }
-            busy = null
+            busyText = null
             applyDeleted(result.deleted)
             if (result.failed.isNotEmpty()) {
                 val pi = withContext(Dispatchers.IO) { FileOps.systemDeleteRequest(getApplication(), result.failed) }
@@ -354,7 +354,7 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
 
     fun dismissBanner(id: Long) { if (banner?.id == id) banner = null }
 
-    fun setBusy(text: String?) { busy = text }
+    fun setBusy(text: String?) { busyText = text }
 
     // ------------------------------------------------------------------ persistence
 
