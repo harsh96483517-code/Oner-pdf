@@ -240,7 +240,7 @@ private fun Modifier.zoomPanGestures(
                 event.changes.forEach { if (it.positionChanged()) it.consume() }
             } else if (down == 1 && !pinched && zoomNow() > 1.01f && singlePanEnabled()) {
                 val ch = event.changes.first { it.pressed }
-                val dx = ch.positionChange().x
+                val dx = ch.position.x - ch.previousPosition.x
                 if (dx != 0f) onPanX(dx)
             }
         } while (event.changes.any { it.pressed })
