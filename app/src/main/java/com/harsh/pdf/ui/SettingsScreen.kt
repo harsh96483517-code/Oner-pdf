@@ -145,6 +145,18 @@ fun SettingsScreen(vm: LibraryVm, onGrantAccess: () -> Unit, onClose: () -> Unit
                 }
             }
 
+            item { SectionLabel("UPDATES") }
+            item {
+                GlasmioGroupedList {
+                    Toggle("Check for updates on start", "arrow.clockwise", prefs.autoUpdateCheck, first = true) { prefs.autoUpdateCheck = it }
+                    Action("Check for updates now", "arrow.down.doc", "Version $version") { vm.checkForUpdates(manual = true) }
+                    Action("Releases on GitHub", "info.circle", com.harsh.pdf.data.Updater.REPO) {
+                        vm.openUrl("https://github.com/${com.harsh.pdf.data.Updater.REPO}/releases")
+                    }
+                }
+            }
+            item { Hint("Updates are downloaded from the GitHub Releases of this project and installed with the normal Android installer.") }
+
             item { SectionLabel("ABOUT") }
             item {
                 GlasmioGroupedList {

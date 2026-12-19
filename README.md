@@ -15,6 +15,13 @@ App ek baar **“All files access”** maangti hai. Isse hi saare PDFs apne aap 
 delete/rename bina har baar system prompt ke chalte hain. Permission na do to bhi **Open a PDF** se
 single PDF dekh/edit sakte ho.
 
+## In-app update (GitHub)
+- Workflow har push par APK banata hai. **Default branch** par push hone par wo automatically ek **GitHub Release** (`v1.1.<run number>`) banakar APK attach kar deta hai.
+- App start par (aur Settings → *Check for updates now*) `github.com/harsh96483517-code/Oner-pdf` ka latest release dekhti hai. Naya version mile to popup aata hai → **Update now** → APK download → Android installer.
+- Pehli baar Android "Install unknown apps" allow karne ko kahega.
+- Update tabhi install hota hai jab APK usi key se signed ho: isliye `app/harsh-release.p12` repo me rehna chahiye (har build isi se sign hota hai).
+  Is key ke baad pehla install fresh karna padega (purana, random debug key wala version ek baar uninstall karo).
+
 ## Naya kya hai (v1.1)
 - App icon + in-app logo: aapka naya glass "Harsh" logo
 - Reader zoom: GPU transform (smooth), double-tap zoom, pinch/pan; pages zoom settle hone ke baad sharp render hote hain

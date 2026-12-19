@@ -4,10 +4,12 @@ on:
     branches: ['**']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+env:
+  VERSION_NAME: 1.1.${{ github.run_number }}
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -39,12 +41,25 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - run: sdkmanager 'platforms;android-37.1' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
       - run: chmod +x gradlew
-      - run: ./gradlew :app:assembleRelease --console=plain --stacktrace
+      - name: Build release APK
+        run: ./gradlew :app:assembleRelease -PappVersionCode=${{ github.run_number }} -PappVersionName=${{ env.VERSION_NAME }} --console=plain --stacktrace
+      - name: Name the APK
+        run: cp app/build/outputs/apk/release/app-release.apk HARSH-PDF-v${{ env.VERSION_NAME }}.apk
       - uses: actions/upload-artifact@v4
         with:
           name: HARSH-PDF-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: HARSH-PDF-v${{ env.VERSION_NAME }}.apk
           if-no-files-found: error
+      # Publishing a GitHub Release is what lets installed apps find and install the update.
+      - name: Publish GitHub Release (default branch only)
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION_NAME }}
+          name: HARSH PDF ${{ env.VERSION_NAME }}
+          body: ${{ github.event.head_commit.message || 'New build of HARSH PDF.' }}
+          files: HARSH-PDF-v${{ env.VERSION_NAME }}.apk
+          make_latest: true
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

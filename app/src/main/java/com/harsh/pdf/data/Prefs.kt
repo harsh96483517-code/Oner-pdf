@@ -58,7 +58,7 @@ class Prefs(context: Context) {
     private val _keepScreenOn = BoolPref(sp, "keepOn", true)
     private val _nightMode = BoolPref(sp, "night", false)
     private val _viewerBg = IntPref(sp, "viewerBg", 0)
-    private val _pageGap = IntPref(sp, "gap", 1)
+    private val _pageGap = IntPref(sp, "gap", 0)
     private val _doubleTapZoom = IntPref(sp, "dtz", 1)
     var restorePosition by _restorePosition
     var keepScreenOn by _keepScreenOn
@@ -72,6 +72,11 @@ class Prefs(context: Context) {
     var doubleTapZoom by _doubleTapZoom
     val doubleTapScale: Float get() = when (doubleTapZoom) { 0 -> 2f; 2 -> 3f; else -> 2.5f }
     val pageGapDp: Int get() = when (pageGap) { 0 -> 4; 2 -> 18; else -> 10 }
+
+    // ---- updates
+    private val _autoUpdate = BoolPref(sp, "autoUpdate", true)
+    /** Look for a new version on GitHub each time the app starts. */
+    var autoUpdateCheck by _autoUpdate
 
     // ---- editing & output
     private val _penColor = IntPref(sp, "penColor", 0xFFE53935.toInt())
@@ -90,8 +95,8 @@ class Prefs(context: Context) {
     fun resetAll() {
         sp.edit().clear().apply()
         showPages = true; showSize = true; showOpened = true; smoothMotion = true; thumbQuality = 1
-        restorePosition = true; keepScreenOn = true; nightMode = false; viewerBg = 0; pageGap = 1; doubleTapZoom = 1
-        penColor = 0xFFE53935.toInt(); penWidthPct = 4; saveNextToOriginal = true; jpgQuality = 1
+        restorePosition = true; keepScreenOn = true; nightMode = false; viewerBg = 0; pageGap = 0; doubleTapZoom = 1
+        penColor = 0xFFE53935.toInt(); penWidthPct = 4; saveNextToOriginal = true; jpgQuality = 1; autoUpdateCheck = true
     }
 
     private inline fun <reified E : Enum<E>> enumOf(name: String?, default: E): E =

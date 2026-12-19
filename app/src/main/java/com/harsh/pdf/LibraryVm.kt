@@ -2,6 +2,8 @@ package com.harsh.pdf
 
 import android.app.Application
 import android.app.PendingIntent
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +66,68 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- in-app updates (GitHub Releases)
+    var updateInfo by mutableStateOf<UpdateInfo?>(null); private set
+    var updatePromptOpen by mutableStateOf(false); private set
+    private var readyApk: Pair<String, File>? = null
+
+    /** Looks for a newer release. [manual] = the user asked, so say something even when there is nothing new. */
+    fun checkForUpdates(manual: Boolean) {
+        scope.launch {
+            if (manual) toast("Checking for updates…")
+            val info = Updater.fetchLatest()
+            val current = Updater.installedVersionName(getApplication())
+            when {
+                info == null -> if (manual) toast("Could not reach GitHub. Check your internet connection.", true)
+                Updater.isNewer(info.tag, current) -> { updateInfo = info; updatePromptOpen = true }
+                manual -> toast("You have the latest version ($current)")
+            }
+        }
+    }
+
+    fun dismissUpdatePrompt() { updatePromptOpen = false }
+
+    fun openUrl(url: String) {
+        runCatching {
+            getApplication<Application>().startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    /** Downloads the APK of [updateInfo] and opens the system installer. */
+    fun startUpdate() {
+        val info = updateInfo ?: return
+        updatePromptOpen = false
+        scope.launch {
+            val app = getApplication<Application>()
+            var file = readyApk?.takeIf { it.first == info.tag && it.second.exists() }?.second
+            if (file == null) {
+                busyText = "Downloading update… 0%"
+                val res = runCatching {
+                    Updater.download(app, info) { pct -> scope.launch(Dispatchers.Main) { busyText = "Downloading update… $pct%" } }
+                }
+                busyText = null
+                file = res.getOrNull()
+                if (file == null) {
+                    toast("Update download failed: ${res.exceptionOrNull()?.message ?: "network error"}", true, "Retry") { startUpdate() }
+                    return@launch
+                }
+                val problem = Updater.verify(app, file)
+                if (problem != null) {
+                    toast(problem, true, "Open page") { openUrl(info.pageUrl) }
+                    return@launch
+                }
+                readyApk = info.tag to file
+            }
+            when (val outcome = Updater.install(app, file)) {
+                InstallOutcome.Started -> {}
+                InstallOutcome.NeedsPermission -> toast(
+                    "Allow “Install unknown apps” for HARSH PDF, come back and tap Update again.", false, "Update",
+                ) { updatePromptOpen = true }
+                is InstallOutcome.Rejected -> toast(outcome.message, true)
+            }
+        }
+    }
+
     // ---- feedback
     var banner by mutableStateOf<Banner?>(null); private set
     var busyText by mutableStateOf<String?>(null); private set
@@ -77,6 +141,7 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
     init {
         loadMetaCache()
         refresh()
+        if (prefs.autoUpdateCheck) scope.launch { delay(4000); checkForUpdates(manual = false) }
     }
 
     // ------------------------------------------------------------------ scanning

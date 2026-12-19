@@ -3,6 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Set by the GitHub workflow so every build has a higher version than the previous one (in-app updates compare them).
+val appVersionCode = providers.gradleProperty("appVersionCode").orNull?.toIntOrNull() ?: 1
+val appVersionName = providers.gradleProperty("appVersionName").orNull ?: "1.1.0"
+
 android {
     namespace = "com.harsh.pdf"
     compileSdk { version = release(37) { minorApiLevel = 1 } }
@@ -10,21 +14,30 @@ android {
         applicationId = "com.harsh.pdf"
         minSdk = 31
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
     }
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
+    // One fixed key for every build: Android only installs an update over the app when the signature is identical.
+    signingConfigs {
+        create("harsh") {
+            storeFile = file("harsh-release.p12")
+            storeType = "pkcs12"
+            storePassword = "harshpdf2026"
+            keyAlias = "harsh"
+            keyPassword = "harshpdf2026"
+        }
+    }
     buildTypes {
         release {
             // R8 is off on purpose: PDFBox-Android uses reflection/resource loading and was not validated with shrinking.
             isMinifyEnabled = false
             isShrinkResources = false
-            // Debug-signed so the APK installs directly (no release keystore needed).
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("harsh")
         }
     }
     packaging {

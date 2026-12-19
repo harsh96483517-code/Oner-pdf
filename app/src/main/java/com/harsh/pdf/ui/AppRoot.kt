@@ -390,6 +390,21 @@ fun AppRoot(vm: LibraryVm) {
                         onDone = { vm.addToCollection(id, it.map { d -> d.path }); addToFolderId = null },
                     )
                 }
+                vm.updateInfo?.let { info ->
+                    if (vm.updatePromptOpen) GlasmioAlertDialog(
+                        onDismissRequest = { vm.dismissUpdatePrompt() },
+                        title = "Update available",
+                        message = buildString {
+                            append("HARSH PDF ").append(info.tag.removePrefix("v"))
+                            if (info.apkSize > 0) append(" · ").append(com.harsh.pdf.data.formatSize(info.apkSize))
+                            if (info.notes.isNotBlank()) append("\n\n").append(info.notes.take(420))
+                        },
+                        buttons = listOf(
+                            GlasmioAlertButtonSpec("Later", { vm.dismissUpdatePrompt() }, GlasmioAlertButtonRole.Cancel),
+                            GlasmioAlertButtonSpec("Update now", { vm.startUpdate() }, GlasmioAlertButtonRole.Default),
+                        ),
+                    )
+                }
                 if (selectionMore) ActionSheet(
                     "${selection.count} selected", null,
                     buildList {

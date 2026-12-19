@@ -15,6 +15,8 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -280,6 +283,7 @@ private fun ViewerContent(
     var showPages by remember { mutableStateOf(false) }
     var showSignature by remember { mutableStateOf(false) }
     var showJpg by remember { mutableStateOf(false) }
+    var pillVisible by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
 
     var vwPx by remember { mutableFloatStateOf(1080f) }
@@ -287,6 +291,11 @@ private fun ViewerContent(
     var centered by remember { mutableStateOf(false) }
 
     LaunchedEffect(session) { session.preloadSizes { sizesVersion++ } }
+    LaunchedEffect(Unit) {
+        snapshotFlow { listState.isScrollInProgress }.collectLatest { scrolling ->
+            if (scrolling) pillVisible = true else { delay(1400); pillVisible = false }
+        }
+    }
 
     val currentPage by remember {
         derivedStateOf {
@@ -422,7 +431,7 @@ private fun ViewerContent(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = topInset + 76.dp, bottom = bottomInset + if (editing) 190.dp else 110.dp),
+                        contentPadding = PaddingValues(top = topInset + 76.dp, bottom = bottomInset + if (editing) 190.dp else 28.dp),
                         verticalArrangement = Arrangement.spacedBy(prefs.pageGapDp.dp),
                     ) {
                         items(count = pageCount, key = { it }) { i ->
@@ -443,27 +452,40 @@ private fun ViewerContent(
             ) {
                 if (editing) EditTopBar(editor, onClose = ::leaveEditing, onSave = ::save)
                 else ReadTopBar(
-                    session, doc, currentPage, bookmarked, night,
-                    onBack = onClose, onSearch = { showSearch = true },
+                    session, doc, bookmarkLabel = if (bookmarked) "Remove bookmark (page ${currentPage + 1})" else "Bookmark this page",
+                    night = night,
+                    onBack = onClose, onEdit = { editing = true },
+                    onSearch = { showSearch = true },
                     onBookmark = { vm.toggleBookmark(doc.path, currentPage) },
-                    onEdit = { editing = true }, onFitWidth = { animateZoom(1f, vwPx / 2f, vhPx / 2f) },
-                    onGoTo = { showGoTo = true }, onBookmarks = { showBookmarks = true },
-                    onJpg = { showJpg = true }, onNight = { prefs.nightMode = !prefs.nightMode },
+                    onBookmarks = { showBookmarks = true },
+                    onGoTo = { showGoTo = true }, onThumbs = { showThumbs = true },
+                    onZoomIn = { animateZoom(zoom * 1.4f, vwPx / 2f, vhPx / 2f) },
+                    onZoomOut = { animateZoom(zoom / 1.4f, vwPx / 2f, vhPx / 2f) },
+                    onFitWidth = { animateZoom(1f, vwPx / 2f, vhPx / 2f) },
+                    onPages = { showPages = true }, onJpg = { showJpg = true },
+                    onNight = { prefs.nightMode = !prefs.nightMode },
                 )
             }
+            // Editing keeps its tool bar (it is needed to annotate). Reading has no dock at all.
             AnimatedVisibility(
-                visible = showChrome, modifier = Modifier.align(Alignment.BottomCenter),
+                visible = editing, modifier = Modifier.align(Alignment.BottomCenter),
                 enter = fadeIn() + slideInVertically(spring(0.8f, Spring.StiffnessMediumLow)) { it },
                 exit = fadeOut() + slideOutVertically { it },
+            ) { EditBottomBar(editor, onSelect = ::selectTool, onPages = { showPages = true }) }
+
+            // Small page-number pill: appears while scrolling or when the bars are shown, then fades away.
+            AnimatedVisibility(
+                visible = !editing && (pillVisible || chrome),
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 18.dp),
+                enter = fadeIn() + scaleIn(initialScale = 0.9f), exit = fadeOut() + scaleOut(targetScale = 0.9f),
             ) {
-                if (editing) EditBottomBar(editor, onSelect = ::selectTool, onPages = { showPages = true })
-                else ReadBottomBar(
-                    currentPage, pageCount,
-                    onPrev = { goTo(currentPage - 1) }, onNext = { goTo(currentPage + 1) }, onGoTo = { showGoTo = true },
-                    onZoomOut = { animateZoom(zoom / 1.4f, vwPx / 2f, vhPx / 2f) },
-                    onZoomIn = { animateZoom(zoom * 1.4f, vwPx / 2f, vhPx / 2f) },
-                    onThumbs = { showThumbs = true },
-                )
+                GlassSurface(shape = Capsule()) {
+                    Text(
+                        "${currentPage + 1} / $pageCount", color = GlasmioTheme.colors.content,
+                        style = IosTypography.subheadline, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(Capsule()).clickable { showGoTo = true }.padding(horizontal = 18.dp, vertical = 9.dp),
+                    )
+                }
             }
 
             // ------------------------------------------------ sheets & dialogs
@@ -541,9 +563,10 @@ private fun PageItem(
 
 @Composable
 private fun ReadTopBar(
-    session: PdfSession, doc: PdfDoc, currentPage: Int, bookmarked: Boolean, night: Boolean,
-    onBack: () -> Unit, onSearch: () -> Unit, onBookmark: () -> Unit, onEdit: () -> Unit,
-    onFitWidth: () -> Unit, onGoTo: () -> Unit, onBookmarks: () -> Unit, onJpg: () -> Unit, onNight: () -> Unit,
+    session: PdfSession, doc: PdfDoc, bookmarkLabel: String, night: Boolean,
+    onBack: () -> Unit, onEdit: () -> Unit, onSearch: () -> Unit, onBookmark: () -> Unit, onBookmarks: () -> Unit,
+    onGoTo: () -> Unit, onThumbs: () -> Unit, onZoomIn: () -> Unit, onZoomOut: () -> Unit, onFitWidth: () -> Unit,
+    onPages: () -> Unit, onJpg: () -> Unit, onNight: () -> Unit,
 ) {
     val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
@@ -553,78 +576,29 @@ private fun ReadTopBar(
         collapseProgress = 1f,
         navigation = { GlasmioIconButton(onBack) { SfIcon("chevron.left", "Back") } },
         actions = {
-            GlasmioIconButton(onSearch) { SfIcon("magnifyingglass", "Search in PDF") }
-            GlasmioIconButton(onBookmark) { SfIcon(if (bookmarked) "bookmark.fill" else "bookmark", "Bookmark page ${currentPage + 1}") }
             GlasmioMenu(
-                expanded = menu, onExpandedChange = { menu = it }, itemCount = 8,
-                anchor = { toggle -> GlasmioIconButton(toggle) { SfIcon("ellipsis", "More") } },
+                expanded = menu, onExpandedChange = { menu = it }, itemCount = 14,
+                anchor = { toggle -> GlasmioIconButton(toggle) { SfIcon("ellipsis", "All features") } },
             ) { backdrop, close ->
-                GlasmioMenuItem("Edit PDF", { close(); onEdit() }, systemName = "pencil", backdrop = backdrop)
-                GlasmioMenuItem("Save pages as JPG…", { close(); onJpg() }, systemName = "photo.on.rectangle.angled", backdrop = backdrop)
-                GlasmioMenuItem("Reset zoom", { close(); onFitWidth() }, systemName = "arrow.up.left.and.arrow.down.right", backdrop = backdrop)
-                GlasmioMenuItem("Go to page…", { close(); onGoTo() }, systemName = "number", backdrop = backdrop)
-                GlasmioMenuItem("Bookmarks", { close(); onBookmarks() }, systemName = "bookmark", backdrop = backdrop)
-                GlasmioMenuItem(if (night) "Night mode: on" else "Night mode: off", { close(); onNight() }, systemName = "moon", backdrop = backdrop)
-                GlasmioMenuItem("Share", { close(); FileOps.share(ctx, listOf(session.source)) }, systemName = "square.and.arrow.up", backdrop = backdrop)
-                GlasmioMenuItem("Print", { close(); FileOps.print(ctx, session.source) }, systemName = "printer", backdrop = backdrop)
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    GlasmioMenuItem("Edit PDF", { close(); onEdit() }, systemName = "pencil", backdrop = backdrop)
+                    GlasmioMenuItem("Search in PDF", { close(); onSearch() }, systemName = "magnifyingglass", backdrop = backdrop)
+                    GlasmioMenuItem(bookmarkLabel, { close(); onBookmark() }, systemName = "bookmark", backdrop = backdrop)
+                    GlasmioMenuItem("Bookmarks", { close(); onBookmarks() }, systemName = "bookmark.fill", backdrop = backdrop)
+                    GlasmioMenuItem("Go to page…", { close(); onGoTo() }, systemName = "number", backdrop = backdrop)
+                    GlasmioMenuItem("Page thumbnails", { close(); onThumbs() }, systemName = "square.grid.2x2", backdrop = backdrop)
+                    GlasmioMenuItem("Zoom in", { close(); onZoomIn() }, systemName = "plus.magnifyingglass", backdrop = backdrop)
+                    GlasmioMenuItem("Zoom out", { close(); onZoomOut() }, systemName = "minus.magnifyingglass", backdrop = backdrop)
+                    GlasmioMenuItem("Reset zoom", { close(); onFitWidth() }, systemName = "arrow.up.left.and.arrow.down.right", backdrop = backdrop)
+                    GlasmioMenuItem("Organise pages", { close(); onPages() }, systemName = "rectangle.stack", backdrop = backdrop)
+                    GlasmioMenuItem("Save pages as JPG…", { close(); onJpg() }, systemName = "photo.on.rectangle.angled", backdrop = backdrop)
+                    GlasmioMenuItem(if (night) "Night mode: on" else "Night mode: off", { close(); onNight() }, systemName = "moon", backdrop = backdrop)
+                    GlasmioMenuItem("Share", { close(); FileOps.share(ctx, listOf(session.source)) }, systemName = "square.and.arrow.up", backdrop = backdrop)
+                    GlasmioMenuItem("Print", { close(); FileOps.print(ctx, session.source) }, systemName = "printer", backdrop = backdrop)
+                }
             }
         },
     )
-}
-
-/** Same glass capsule language as the library dock. */
-@Composable
-private fun ReadBottomBar(
-    page: Int, count: Int,
-    onPrev: () -> Unit, onNext: () -> Unit, onGoTo: () -> Unit,
-    onZoomOut: () -> Unit, onZoomIn: () -> Unit, onThumbs: () -> Unit,
-) {
-    val colors = GlasmioTheme.colors
-    GlassSurface(
-        shape = Capsule(),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).navigationBarsPadding().padding(bottom = 10.dp).height(64.dp),
-    ) {
-        Row(Modifier.fillMaxSize().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            BarButton("chevron.left", "Previous page", page > 0, onPrev)
-            Text(
-                "${page + 1} / $count", color = colors.content, style = IosTypography.subheadline, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clip(Capsule()).clickable(onClick = onGoTo).padding(horizontal = 10.dp, vertical = 10.dp),
-            )
-            BarButton("chevron.right", "Next page", page < count - 1, onNext)
-            Box(Modifier.width(1.dp).height(26.dp).background(colors.separator))
-            BarButton("minus.magnifyingglass", "Zoom out", true, onZoomOut)
-            BarButton("plus.magnifyingglass", "Zoom in", true, onZoomIn)
-            BarButton("square.grid.2x2", "Page thumbnails", true, onThumbs)
-        }
-    }
-}
-
-@Composable
-private fun EditTopBar(editor: EditorState, onClose: () -> Unit, onSave: () -> Unit) {
-    val colors = GlasmioTheme.colors
-    GlasmioTopBar(
-        title = "Edit PDF",
-        modifier = Modifier.fillMaxWidth().statusBarsPadding(),
-        collapseProgress = 1f,
-        navigation = { GlasmioIconButton(onClose) { SfIcon("xmark", "Close editor") } },
-        actions = {
-            GlasmioIconButton({ editor.undo() }, enabled = editor.canUndo) { SfIcon("arrow.uturn.backward", "Undo") }
-            GlasmioIconButton({ editor.redo() }, enabled = editor.canRedo) { SfIcon("arrow.uturn.forward", "Redo") }
-            GlasmioButton(onSave, enabled = editor.anns.isNotEmpty() && editor.dirty, size = GlasmioButtonSize.Medium) {
-                Text("Save", color = colors.content, fontWeight = FontWeight.SemiBold)
-            }
-        },
-    )
-}
-
-@Composable
-private fun BarButton(symbol: String, description: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Box(
-        Modifier.size(44.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        SfIcon(symbol, description, size = 22.dp, modifier = Modifier.alpha(if (enabled) 1f else 0.35f))
-    }
 }
 
 @Composable
