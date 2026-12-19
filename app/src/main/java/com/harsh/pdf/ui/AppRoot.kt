@@ -9,7 +9,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -109,6 +108,7 @@ fun AppRoot(vm: LibraryVm) {
     var deleteFolder by remember { mutableStateOf<PdfCollection?>(null) }
     var addToFolderId by remember { mutableStateOf<String?>(null) }
     var selectionMore by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     var toolSheet by remember { mutableStateOf<ToolId?>(null) }
     var toolPreselected by remember { mutableStateOf<List<PdfDoc>>(emptyList()) }
 
@@ -158,6 +158,7 @@ fun AppRoot(vm: LibraryVm) {
             folderMenu = { folderMenu = it },
             openCollection = { c -> openCollectionId = c.id; openDevicePath = null; tab = Tab.Folders; searchActive = false },
             openDeviceFolder = { p -> openDevicePath = p; openCollectionId = null; tab = Tab.Folders; searchActive = false },
+            openSettings = { showSettings = true },
         )
     }
 
@@ -168,14 +169,15 @@ fun AppRoot(vm: LibraryVm) {
     val contentBottom by animateDpAsState(dockTotal + if (selecting) 78.dp else 0.dp, spring(0.85f, Spring.StiffnessMediumLow), label = "bottom")
 
     val collection = vm.collections.firstOrNull { it.id == openCollectionId }
-    val deviceDocs = openDevicePath?.let { p -> vm.sortedDocs().filter { it.folderPath == p } }
+    val deviceDocs = remember(openDevicePath, vm.sortedDocs) { openDevicePath?.let { p -> vm.sortedDocs.filter { it.folderPath == p } } }
+    val collectionDocs = remember(collection, vm.docs, vm.sortMode) { collection?.let { vm.docsIn(it) } ?: emptyList() }
     val inCollection = tab == Tab.Folders && collection != null
 
     fun visiblePaths(): List<String> = when {
         searchActive && vm.query.isNotBlank() -> vm.searchResults.map { it.path }
-        tab == Tab.Home -> vm.sortedDocs().map { it.path }
-        tab == Tab.Recent -> vm.recentDocs().map { it.first.path }
-        tab == Tab.Folders && collection != null -> vm.docsIn(collection).map { it.path }
+        tab == Tab.Home -> vm.sortedDocs.map { it.path }
+        tab == Tab.Recent -> vm.recentItems.map { it.first.path }
+        tab == Tab.Folders && collection != null -> collectionDocs.map { it.path }
         tab == Tab.Folders && deviceDocs != null -> deviceDocs.map { it.path }
         else -> emptyList()
     }
@@ -196,10 +198,10 @@ fun AppRoot(vm: LibraryVm) {
 
     val navItems = remember(tab) {
         listOf(
-            GlasmioTabItem(Tab.Home, "Home", if (tab == Tab.Home) SfSymbol.HouseFilled else SfSymbol.House),
+            GlasmioTabItem(Tab.Home, "Library", if (tab == Tab.Home) SfSymbol.BooksVerticalFilled else SfSymbol.BooksVertical),
             GlasmioTabItem(Tab.Folders, "Folders", if (tab == Tab.Folders) SfSymbol.FolderFilled else SfSymbol.Folder),
-            GlasmioTabItem(Tab.Recent, "Recent", if (tab == Tab.Recent) SfSymbol.ClockFilled else SfSymbol.Clock),
-            GlasmioTabItem(Tab.Tools, "Tools", if (tab == Tab.Tools) SfSymbol.WrenchScrewdriverFilled else SfSymbol.WrenchScrewdriver),
+            GlasmioTabItem(Tab.Recent, "Recent", SfSymbol.ClockCirclePath),
+            GlasmioTabItem(Tab.Tools, "Tools", SfSymbol.WandStars),
         )
     }
     val searchItem = remember { GlasmioTabItem(Tab.Search, "Search", SfSymbol.Search) }
@@ -234,14 +236,14 @@ fun AppRoot(vm: LibraryVm) {
                         .nestedScroll(navScroll.nestedScrollConnection),
                 ) {
                     CompositionLocalProvider(LocalGlassBackdrop provides hostBackdrop, LocalBlurBackdrop provides contentBackdrop) {
-                        Crossfade(targetState = tab, animationSpec = tween(220), label = "tabs") { t ->
-                            when (t) {
+                        run {
+                            when (tab) {
                                 Tab.Home -> LibraryPage(vm, homeGrid, selection, contentBottom, actions)
                                 Tab.Recent -> RecentPage(vm, recentGrid, selection, contentBottom, actions)
-                                Tab.Tools -> ToolsPage(toolsGrid, contentBottom) { toolPreselected = emptyList(); toolSheet = it }
+                                Tab.Tools -> ToolsPage(toolsGrid, contentBottom, onSettings = { showSettings = true }) { toolPreselected = emptyList(); toolSheet = it }
                                 Tab.Folders -> when {
                                     collection != null -> FolderDetailPage(
-                                        vm, collection.name, vm.docsIn(collection), true, detailGrid, selection, contentBottom, actions,
+                                        vm, collection.name, collectionDocs, true, detailGrid, selection, contentBottom, actions,
                                         onBack = { openCollectionId = null },
                                         onAddPdfs = { addToFolderId = collection.id },
                                         onFolderOptions = { folderMenu = collection },
@@ -411,6 +413,17 @@ fun AppRoot(vm: LibraryVm) {
                         onDone = { toolSheet = null; toolPreselected = emptyList() },
                         onOpenDoc = { f -> viewer = ViewerTarget(docOf(f), false) },
                     )
+                }
+            }
+
+            // ---------------------------------------------------------- settings
+            AnimatedVisibility(
+                visible = showSettings,
+                enter = slideInHorizontally(spring(0.9f, Spring.StiffnessMediumLow)) { it } + fadeIn(tween(140)),
+                exit = slideOutHorizontally(tween(200)) { it } + fadeOut(tween(180)),
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    SettingsScreen(vm, onGrantAccess = { grantAccess() }, onClose = { showSettings = false })
                 }
             }
 

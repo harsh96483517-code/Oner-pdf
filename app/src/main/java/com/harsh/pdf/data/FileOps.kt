@@ -75,10 +75,29 @@ object FileOps {
 
     /** `name_suffix.pdf` next to the source when possible, otherwise in the default output folder. Never overwrites. */
     fun outputFor(context: Context, source: File?, suffix: String, baseOverride: String? = null): File {
-        val dir = source?.parentFile?.takeIf { it.canWrite() && PdfScanner.hasAllFilesAccess() } ?: defaultOutputDir(context)
+        val nextToOriginal = context.getSharedPreferences("harsh_prefs", Context.MODE_PRIVATE).getBoolean("saveNext", true)
+        val dir = (if (nextToOriginal) source?.parentFile?.takeIf { it.canWrite() && PdfScanner.hasAllFilesAccess() } else null)
+            ?: defaultOutputDir(context)
         val base = (baseOverride ?: source?.name?.removeSuffix(".pdf")?.removeSuffix(".PDF") ?: "HARSH PDF")
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
         return uniqueFile(dir, if (suffix.isEmpty()) base else "${base}_$suffix", "pdf")
+    }
+
+    /** Folder for pages exported as JPG: Pictures/HARSH PDF/<name> (shows up in the gallery). */
+    fun imagesOutputDir(context: Context, baseName: String): File {
+        val root = if (PdfScanner.hasAllFilesAccess())
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "HARSH PDF")
+        else (context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: File(context.filesDir, "pictures"))
+        val clean = baseName.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "PDF" }
+        var dir = File(root, clean)
+        var n = 2
+        while (dir.exists()) { dir = File(root, "$clean ($n)"); n++ }
+        dir.mkdirs()
+        return dir
+    }
+
+    fun scanImages(context: Context, files: List<File>) {
+        MediaScannerConnection.scanFile(context, files.map { it.absolutePath }.toTypedArray(), arrayOf("image/jpeg"), null)
     }
 
     fun uniqueFile(dir: File, base: String, ext: String): File {
@@ -105,15 +124,17 @@ object FileOps {
         }
     }
 
-    fun share(context: Context, files: List<File>) {
+    fun share(context: Context, files: List<File>, mime: String = "application/pdf") {
         val uris = ArrayList(files.map { uriFor(context, it) })
         val intent = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
         else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-        intent.type = "application/pdf"
+        intent.type = mime
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        val chooser = Intent.createChooser(intent, "Share PDF").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val chooser = Intent.createChooser(intent, "Share").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(chooser)
     }
+
+    fun shareImages(context: Context, files: List<File>) = share(context, files, "image/jpeg")
 
     fun print(context: Context, file: File) {
         val pm = context.getSystemService(Context.PRINT_SERVICE) as PrintManager

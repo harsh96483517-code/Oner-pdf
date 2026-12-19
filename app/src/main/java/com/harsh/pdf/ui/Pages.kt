@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,6 +87,7 @@ class PageActions(
     val folderMenu: (PdfCollection) -> Unit,
     val openCollection: (PdfCollection) -> Unit,
     val openDeviceFolder: (String) -> Unit,
+    val openSettings: () -> Unit,
 )
 
 @Composable
@@ -134,15 +136,16 @@ fun DocGrid(
         ) {
             header?.invoke(this)
             items(items = docs, key = { it.path }) { doc ->
+                val itemMod = if (vm.prefs.smoothMotion) Modifier.animateItem() else Modifier
                 val sel = doc.path in selection
                 val click = { if (selection.active) selection.toggle(doc.path) else actions.openDoc(doc) }
                 val long = { if (selection.active) selection.toggle(doc.path) else selection.start(doc.path) }
                 if (cols == 1) PdfRow(
                     vm, doc, selection.active, sel, openedAt[doc.path]?.let { "opened ${relTime(it)}" },
-                    click, long, { actions.docMenu(doc) }, Modifier.animateItem(),
+                    click, long, { actions.docMenu(doc) }, itemMod,
                 ) else PdfCard(
                     vm, doc, selection.active, sel, openedAt[doc.path],
-                    click, long, { actions.docMenu(doc) }, Modifier.animateItem(),
+                    click, long, { actions.docMenu(doc) }, itemMod,
                 )
             }
             footer?.invoke(this)
@@ -181,7 +184,7 @@ private fun LayoutMenu(vm: LibraryVm) {
 @Composable
 private fun MoreMenu(vm: LibraryVm, selection: Selection, actions: PageActions) {
     var open by remember { mutableStateOf(false) }
-    val count = if (vm.hasAccess) 4 else 5
+    val count = if (vm.hasAccess) 5 else 6
     GlasmioMenu(
         expanded = open, onExpandedChange = { open = it }, itemCount = count,
         anchor = { toggle -> GlasmioIconButton(toggle) { SfIcon("ellipsis", "More") } },
@@ -190,6 +193,7 @@ private fun MoreMenu(vm: LibraryVm, selection: Selection, actions: PageActions) 
         GlasmioMenuItem("Open a PDF…", { actions.pickPdf(); close() }, systemName = "doc.badge.plus", backdrop = backdrop)
         GlasmioMenuItem("Select PDFs", { selection.active = true; close() }, systemName = "checkmark.circle", backdrop = backdrop)
         val next = when (vm.themeMode) { ThemeMode.System -> ThemeMode.Light; ThemeMode.Light -> ThemeMode.Dark; ThemeMode.Dark -> ThemeMode.System }
+        GlasmioMenuItem("Settings", { actions.openSettings(); close() }, systemName = "gearshape", backdrop = backdrop)
         GlasmioMenuItem("Appearance: ${vm.themeMode.label}", { vm.setTheme(next); close() }, systemName = if (vm.themeMode == ThemeMode.Dark) "moon" else "sun.max", backdrop = backdrop)
         if (!vm.hasAccess) GlasmioMenuItem("Allow access to all PDFs", { actions.grantAccess(); close() }, systemName = "lock.open", backdrop = backdrop)
     }
@@ -215,7 +219,7 @@ fun LibraryPage(
     bottomInset: Dp,
     actions: PageActions,
 ) {
-    val docs = vm.sortedDocs()
+    val docs = vm.sortedDocs
     val collapse = rememberGlasmioHeaderCollapse(gridState)
     val edge = rememberGlasmioHeaderScrollEdge(gridState)
     val openedAt = remember(vm.recents) { vm.recents.associate { it.path to it.lastOpenedMs } }
@@ -293,7 +297,7 @@ fun RecentPage(
     bottomInset: Dp,
     actions: PageActions,
 ) {
-    val items = vm.recentDocs()
+    val items = vm.recentItems
     val collapse = rememberGlasmioHeaderCollapse(gridState)
     val edge = rememberGlasmioHeaderScrollEdge(gridState)
     val colors = GlasmioTheme.colors
@@ -333,7 +337,7 @@ private fun ContinueCard(vm: LibraryVm, doc: PdfDoc, entry: RecentEntry, onClick
             .clickable(onClick = onClick).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(64.dp).aspectRatio(0.74f).clip(ContinuousRoundedRectangle(12.dp))) { PdfThumbnail(thumb, Modifier.fillMaxSize()) }
+        Box(Modifier.width(64.dp).aspectRatio(0.74f).clip(ContinuousRoundedRectangle(12.dp))) { PdfThumbnail(thumb, Modifier.fillMaxSize(), inset = 3.dp, radius = 2.dp) }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text("CONTINUE READING", style = IosTypography.caption2, fontWeight = FontWeight.Bold, color = colors.accent)
@@ -357,7 +361,8 @@ fun FoldersPage(
     val edge = rememberGlasmioHeaderScrollEdge(gridState)
     var sortByCount by remember { mutableStateOf(false) }
     val mine = vm.collections.let { l -> if (sortByCount) l.sortedByDescending { it.paths.size } else l.sortedBy { it.name.lowercase() } }
-    val device = vm.deviceFolders().let { l -> if (sortByCount) l.sortedByDescending { it.second.size } else l }
+    val allDevice = vm.deviceFolders
+    val device = remember(allDevice, sortByCount) { if (sortByCount) allDevice.sortedByDescending { it.second.size } else allDevice }
     var sortOpen by remember { mutableStateOf(false) }
     GlasmioPinnedPage(
         title = "Folders", scrollBarState = gridState, bottomPadding = bottomInset,
@@ -390,7 +395,7 @@ fun FoldersPage(
                     )
                 }
                 items(mine, key = { "c" + it.id }) { c ->
-                    val docs = vm.docsIn(c)
+                    val docs = remember(c, vm.docs, vm.sortMode) { vm.docsIn(c) }
                     FolderCard(vm, c.name, docs, virtual = true, onClick = { actions.openCollection(c) }, onMenu = { actions.folderMenu(c) }, modifier = Modifier.animateItem())
                 }
                 if (device.isNotEmpty()) fullSpan("dev-h") { SectionLabel("ON THIS DEVICE") }
@@ -408,45 +413,71 @@ fun SectionLabel(text: String) {
 }
 
 @Composable
+private fun MiniPage(vm: LibraryVm, doc: PdfDoc, modifier: Modifier) {
+    val thumb by rememberThumb(vm, doc)
+    val bmp = thumb?.bitmap
+    Box(modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(5.dp)).background(Color.White)) {
+        if (bmp != null) androidx.compose.foundation.Image(
+            bitmap = bmp.asImageBitmap(), contentDescription = null,
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop, alignment = Alignment.TopCenter,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+/** iOS-Files style folder: real first pages peek out of a frosted folder front. */
+@Composable
 fun FolderCard(
     vm: LibraryVm, name: String, docs: List<PdfDoc>, virtual: Boolean,
     onClick: () -> Unit, onMenu: (() -> Unit)?, modifier: Modifier = Modifier,
 ) {
     val colors = GlasmioTheme.colors
-    val shape = ContinuousRoundedRectangle(24.dp)
+    val shape = ContinuousRoundedRectangle(26.dp)
     Column(modifier.clip(shape).clickable(onClick = onClick)) {
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(1.12f).clip(shape)
-                .background(Brush.verticalGradient(listOf(colors.accent.copy(alpha = if (colors.isDark) 0.28f else 0.20f), colors.accent.copy(alpha = 0.06f)))),
-        ) {
-            // fan of real first-page previews peeking out of the folder
-            val preview = docs.take(3)
-            preview.forEachIndexed { i, d ->
-                val t by rememberThumb(vm, d)
-                Box(
-                    Modifier.align(Alignment.TopCenter).padding(top = 14.dp)
-                        .offset(x = ((i - (preview.size - 1) / 2f) * 34).dp)
-                        .size(width = 64.dp, height = 86.dp)
-                        .graphicsLayer { rotationZ = (i - (preview.size - 1) / 2f) * 9f }
-                        .clip(ContinuousRoundedRectangle(8.dp)),
-                ) { PdfThumbnail(t, Modifier.fillMaxSize()) }
-            }
-            // frosted front of the folder
+        Box(Modifier.fillMaxWidth().aspectRatio(1.08f)) {
+            // back of the folder with its tab
             Box(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(62.dp)
-                    .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.55f), Color.White.copy(alpha = if (colors.isDark) 0.08f else 0.30f)))),
+                Modifier.align(Alignment.TopStart).padding(start = 18.dp).size(width = 72.dp, height = 22.dp)
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                    .background(colors.accent.copy(alpha = if (colors.isDark) 0.60f else 0.50f)),
             )
-            Box(Modifier.align(Alignment.BottomStart).padding(12.dp).size(36.dp), contentAlignment = Alignment.Center) {
-                SfIcon("folder.fill", null, tint = colors.accent, size = 30.dp)
+            Box(
+                Modifier.fillMaxSize().padding(top = 16.dp).clip(shape)
+                    .background(Brush.verticalGradient(listOf(colors.accent.copy(alpha = 0.55f), colors.accent.copy(alpha = 0.34f)))),
+            )
+            // pages peeking out
+            val preview = docs.take(3)
+            val mid = (preview.size - 1) / 2f
+            Box(Modifier.align(Alignment.TopCenter).padding(top = 30.dp)) {
+                preview.forEachIndexed { i, d ->
+                    MiniPage(
+                        vm, d,
+                        Modifier.size(width = 58.dp, height = 78.dp)
+                            .offset(x = ((i - mid) * 32).dp)
+                            .graphicsLayer { rotationZ = (i - mid) * 7f },
+                    )
+                }
             }
-            if (onMenu != null) Box(
-                Modifier.align(Alignment.BottomEnd).padding(8.dp).size(32.dp).clip(CircleShape).clickable(onClick = onMenu),
-                contentAlignment = Alignment.Center,
-            ) { SfIcon("ellipsis", "Folder options", tint = colors.secondaryContent, size = 18.dp) }
+            // frosted front panel
+            Box(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.52f)
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 26.dp, bottomEnd = 26.dp))
+                    .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (colors.isDark) 0.22f else 0.78f), Color.White.copy(alpha = if (colors.isDark) 0.12f else 0.52f)))),
+            ) {
+                Row(Modifier.align(Alignment.CenterStart).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SfIcon("folder.fill", null, tint = colors.accent, size = 28.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("${docs.size}", style = IosTypography.title3, fontWeight = FontWeight.Bold, color = colors.content)
+                }
+                if (onMenu != null) Box(
+                    Modifier.align(Alignment.CenterEnd).padding(end = 6.dp).size(36.dp).clip(CircleShape).clickable(onClick = onMenu),
+                    contentAlignment = Alignment.Center,
+                ) { SfIcon("ellipsis", "Folder options", tint = colors.secondaryContent, size = 18.dp) }
+            }
         }
         Spacer(Modifier.height(8.dp))
-        Text(name, style = IosTypography.subheadline, fontWeight = FontWeight.SemiBold, color = colors.content, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 4.dp))
-        Text("${docs.size} PDF${if (docs.size == 1) "" else "s"}${if (virtual) "" else " · device"}", style = IosTypography.caption1, color = colors.secondaryContent, modifier = Modifier.padding(horizontal = 4.dp))
+        Text(name, style = IosTypography.subheadline, fontWeight = FontWeight.SemiBold, color = colors.content, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp))
+        Text("${docs.size} PDF${if (docs.size == 1) "" else "s"}${if (virtual) "" else " · on device"}", style = IosTypography.caption1, color = colors.secondaryContent, modifier = Modifier.padding(horizontal = 6.dp))
     }
 }
 
@@ -507,7 +538,7 @@ fun SearchResults(
 ) {
     val q = vm.query.trim().lowercase()
     val colMatches = vm.collections.filter { it.name.lowercase().contains(q) }
-    val deviceMatches = remember(vm.docs, q) { vm.deviceFolders().filter { java.io.File(it.first).name.lowercase().contains(q) }.take(6) }
+    val deviceMatches = remember(vm.deviceFolders, q) { vm.deviceFolders.filter { java.io.File(it.first).name.lowercase().contains(q) }.take(6) }
     val docs = vm.searchResults
     val state = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     DocGrid(

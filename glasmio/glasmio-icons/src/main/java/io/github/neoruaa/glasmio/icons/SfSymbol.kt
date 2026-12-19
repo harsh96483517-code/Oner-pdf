@@ -79,6 +79,10 @@ enum class SfSymbol(
     FolderFilled("folder.fill", 0x100216),
     WrenchScrewdriver("wrench.and.screwdriver", 0x10090A),
     WrenchScrewdriverFilled("wrench.and.screwdriver.fill", 0x10090B),
+    BooksVertical("books.vertical", 0x100B12),
+    BooksVerticalFilled("books.vertical.fill", 0x100B13),
+    ClockCirclePath("clock.arrow.circlepath", 0x1008D4),
+    WandStars("wand.and.stars", 0x10070D),
     Close("xmark", 0x100184),
     ChevronBack("chevron.left", 0x100189, autoMirrored = true),
 }

@@ -2,6 +2,7 @@ package com.harsh.pdf
 
 import android.app.Application
 import android.app.PendingIntent
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -25,7 +26,7 @@ data class Banner(val text: String, val isError: Boolean = false, val actionLabe
 class LibraryVm(app: Application) : AndroidViewModel(app) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val store = LocalStore(app)
-    private val prefs = Prefs(app)
+    val prefs = Prefs(app)
     val thumbs = ThumbnailRepository(app)
 
     // ---- library
@@ -128,13 +129,14 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ derived lists
 
-    fun sortedDocs(): List<PdfDoc> = sortMode.sort(docs)
+    /** Cached by Compose: recomputed only when the library, sort order or history changes (never per scroll frame). */
+    val sortedDocs: List<PdfDoc> by derivedStateOf { sortMode.sort(docs) }
 
     fun docByPath(path: String): PdfDoc? = docs.firstOrNull { it.path == path }
 
-    fun recentDocs(): List<Pair<PdfDoc, RecentEntry>> {
+    val recentItems: List<Pair<PdfDoc, RecentEntry>> by derivedStateOf {
         val byPath = docs.associateBy { it.path }
-        return data.recents.sortedByDescending { it.lastOpenedMs }.mapNotNull { r ->
+        data.recents.sortedByDescending { it.lastOpenedMs }.mapNotNull { r ->
             val d = byPath[r.path] ?: File(r.path).takeIf { it.exists() }?.let { PdfDoc(r.path, it.length(), it.lastModified()) }
             d?.let { it to r }
         }
@@ -146,10 +148,11 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
     }
 
     /** Real directories that contain PDFs, with their documents. */
-    fun deviceFolders(): List<Pair<String, List<PdfDoc>>> =
+    val deviceFolders: List<Pair<String, List<PdfDoc>>> by derivedStateOf {
         docs.groupBy { it.folderPath }.entries
             .sortedBy { it.key.lowercase(Locale.ROOT) }
             .map { it.key to sortMode.sort(it.value) }
+    }
 
     // ------------------------------------------------------------------ preferences
 
@@ -329,21 +332,64 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
         sp.all.forEach { (k, v) -> if (v is String) metaIndex[k.substringBefore('|')] = v }
     }
 
+    /** Reads title/author of PDFs in the background, gently: small files only, one at a time, after the UI is idle. */
     private fun startMetaIndexing() {
         metaJob?.cancel()
         val sp = getApplication<Application>().getSharedPreferences("meta_index", 0)
-        val todo = docs.filter { !sp.contains("${it.path}|${it.modifiedMs}") }.sortedByDescending { it.modifiedMs }.take(400)
+        val todo = docs.filter { it.sizeBytes <= 6L * 1024 * 1024 && !sp.contains("${it.path}|${it.modifiedMs}") }
+            .sortedByDescending { it.modifiedMs }.take(250)
         if (todo.isEmpty()) return
         metaJob = scope.launch(Dispatchers.IO) {
+            delay(5000)
             var changed = 0
             for (d in todo) {
+                kotlinx.coroutines.yield()
                 val m = PdfOps.metadata(d.file).trim()
                 sp.edit().putString("${d.path}|${d.modifiedMs}", m).apply()
                 if (m.isNotEmpty()) synchronized(metaIndex) { metaIndex[d.path] = m }
-                if (++changed % 25 == 0 && query.isNotBlank()) withContext(Dispatchers.Main) { recomputeSearch() }
+                if (++changed % 40 == 0 && query.isNotBlank()) withContext(Dispatchers.Main) { recomputeSearch() }
+                delay(120)
             }
             withContext(Dispatchers.Main) { recomputeSearch() }
         }
+    }
+
+    // ------------------------------------------------------------------ JPG export, maintenance
+
+    /** Renders [pages] (0-based) of [renderFile] to JPG files in Pictures/HARSH PDF/<name>. */
+    fun exportJpgs(source: File, renderFile: File, pages: List<Int>) {
+        if (pages.isEmpty()) return
+        scope.launch {
+            busyText = "Exporting page 1 of ${pages.size}…"
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val base = source.name.removeSuffix(".pdf").removeSuffix(".PDF")
+                    val dir = FileOps.imagesOutputDir(getApplication(), base)
+                    val files = PdfOps.exportJpgs(renderFile, pages, prefs.jpgWidthPx, 92, dir, base) { i, n ->
+                        scope.launch(Dispatchers.Main) { busyText = "Exporting page ${minOf(i + 1, n)} of $n…" }
+                    }
+                    FileOps.scanImages(getApplication(), files)
+                    dir to files
+                }
+            }
+            busyText = null
+            res.onSuccess { (dir, files) ->
+                toast(
+                    "Saved ${files.size} JPG${if (files.size == 1) "" else "s"} in ${dir.parentFile?.name}/${dir.name}", false, "Share",
+                ) { FileOps.shareImages(getApplication(), files) }
+            }.onFailure { toast(PdfOps.friendly(it), true) }
+        }
+    }
+
+    fun clearThumbnailCache() {
+        thumbs.clearAll()
+        toast("Preview cache cleared")
+    }
+
+    fun resetSettings() {
+        prefs.resetAll()
+        sortMode = prefs.sortMode; viewMode = prefs.viewMode; themeMode = prefs.themeMode
+        toast("Settings reset to defaults")
     }
 
     // ------------------------------------------------------------------ feedback

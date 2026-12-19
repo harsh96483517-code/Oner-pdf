@@ -260,7 +260,7 @@ fun PdfPickerSheet(
     val colors = GlasmioTheme.colors
     var filter by remember { mutableStateOf("") }
     val picked = remember { mutableStateListOf<String>() }
-    val all = remember(vm.docs, vm.sortMode) { vm.sortedDocs().filter { it.path !in exclude } }
+    val all = remember(vm.docs, vm.sortMode) { vm.sortedDocs.filter { it.path !in exclude } }
     val shown = remember(all, filter) {
         val f = filter.trim().lowercase()
         if (f.isEmpty()) all else all.filter { it.fileName.lowercase().contains(f) || it.folderName.lowercase().contains(f) }
@@ -286,7 +286,7 @@ fun PdfPickerSheet(
                         .padding(vertical = 8.dp, horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.width(40.dp).aspectRatio(0.74f).clip(ContinuousRoundedRectangle(8.dp))) { PdfThumbnail(thumb, Modifier.fillMaxSize()) }
+                    Box(Modifier.width(40.dp).aspectRatio(0.74f).clip(ContinuousRoundedRectangle(8.dp))) { PdfThumbnail(thumb, Modifier.fillMaxSize(), inset = 2.dp, radius = 2.dp) }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(d.title, style = IosTypography.subheadline, fontWeight = FontWeight.SemiBold, color = colors.content, maxLines = 1, overflow = TextOverflow.Ellipsis)

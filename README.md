@@ -15,6 +15,14 @@ App ek baar **“All files access”** maangti hai. Isse hi saare PDFs apne aap 
 delete/rename bina har baar system prompt ke chalte hain. Permission na do to bhi **Open a PDF** se
 single PDF dekh/edit sakte ho.
 
+## Naya kya hai (v1.1)
+- App icon + in-app logo: aapka naya glass "Harsh" logo
+- Reader zoom: GPU transform (smooth), double-tap zoom, pinch/pan; pages zoom settle hone ke baad sharp render hote hain
+- Reader bottom bar: home dock jaisa glass capsule
+- PDF to JPG: Tools → *PDF to JPG*, ya reader ke ⋯ menu → *Save pages as JPG…* (Pictures/HARSH PDF/<naam>)
+- Home cards me poora page (kate bina), Folders ka naya iOS-Files jaisa look
+- Settings: Library ⋯ menu ya Tools ke upar gear icon
+
 ## Layout
 - `app/` – HARSH PDF source (`com.harsh.pdf`)
 - `glasmio/` – Glasmio 0.1.6 modules (Apache-2.0, source me vendored). Ek chhota patch:

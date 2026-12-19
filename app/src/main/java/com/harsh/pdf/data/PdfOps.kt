@@ -236,6 +236,41 @@ object PdfOps {
         }
     }
 
+    /**
+     * Renders pages (0-based) as JPG files at [widthPx] wide into [outDir]. Uses the system PdfRenderer, so the
+     * result matches what the viewer shows. Returns the created files.
+     */
+    fun exportJpgs(
+        input: File, pages: List<Int>, widthPx: Int, jpegQuality: Int, outDir: File, baseName: String,
+        onProgress: (Int, Int) -> Unit,
+    ): List<File> {
+        val out = ArrayList<File>()
+        outDir.mkdirs()
+        ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            PdfRenderer(pfd).use { renderer ->
+                val digits = renderer.pageCount.toString().length.coerceAtLeast(2)
+                pages.forEachIndexed { i, p ->
+                    onProgress(i, pages.size)
+                    require(p in 0 until renderer.pageCount) { "Page ${p + 1} does not exist." }
+                    renderer.openPage(p).use { page ->
+                        var w = widthPx
+                        var h = (page.height.toFloat() * w / page.width).toInt().coerceAtLeast(1)
+                        if (h > 7000) { w = (w * 7000f / h).toInt().coerceAtLeast(1); h = 7000 }
+                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        bmp.eraseColor(Color.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                        val f = FileOps.uniqueFile(outDir, "${baseName}_page_${(p + 1).toString().padStart(digits, '0')}", "jpg")
+                        java.io.FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality, it) }
+                        bmp.recycle()
+                        out.add(f)
+                    }
+                }
+                onProgress(pages.size, pages.size)
+            }
+        }
+        return out
+    }
+
     fun imagesToPdf(context: Context, uris: List<Uri>, out: File, onProgress: (Int, Int) -> Unit) {
         PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { doc ->
             uris.forEachIndexed { i, uri ->
@@ -271,7 +306,7 @@ object PdfOps {
     // ---------------------------------------------------------------- metadata & text search
 
     fun metadata(file: File): String = try {
-        load(file).use { doc ->
+        PDDocument.load(file).use { doc ->
             val i = doc.documentInformation
             listOfNotNull(i.title, i.author, i.subject, i.keywords).joinToString(" ")
         }

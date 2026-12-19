@@ -1,9 +1,11 @@
 package com.harsh.pdf.viewer
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,14 +24,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -37,19 +40,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -65,6 +74,7 @@ import com.harsh.pdf.data.PdfOps
 import com.harsh.pdf.data.PdfSession
 import com.harsh.pdf.data.ShapeKind
 import com.harsh.pdf.data.TextAnn
+import com.harsh.pdf.tools.JpgExportSheet
 import com.harsh.pdf.ui.PromptDialog
 import com.harsh.pdf.ui.StateView
 import com.kyant.capsule.ContinuousRoundedRectangle
@@ -81,7 +91,6 @@ import io.github.neoruaa.glasmio.scaffold.GlasmioProgressIndicator
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
 import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
-import io.github.neoruaa.glasmio.ui.GlasmioBottomToolbar
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
@@ -92,11 +101,11 @@ import io.github.neoruaa.glasmio.ui.GlasmioSlider
 import io.github.neoruaa.glasmio.ui.GlasmioTopBar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.ceil
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 sealed interface LoadState {
@@ -104,6 +113,16 @@ sealed interface LoadState {
     data class NeedsPassword(val wrong: Boolean) : LoadState
     data class Failed(val message: String) : LoadState
     data object Ready : LoadState
+}
+
+private const val MAX_ZOOM = 5f
+
+fun viewerBackground(pref: Int, dark: Boolean): Color = when (pref) {
+    1 -> Color(0xFFE4E5EA)
+    2 -> Color(0xFF1C1C1E)
+    3 -> Color.Black
+    4 -> Color(0xFFE9DFC8)
+    else -> if (dark) Color(0xFF0B0B0D) else Color(0xFFE4E5EA)
 }
 
 @Composable
@@ -119,7 +138,7 @@ fun ViewerScreen(
     var session by remember { mutableStateOf<PdfSession?>(null) }
     var load by remember { mutableStateOf<LoadState>(LoadState.Loading) }
     var password by remember { mutableStateOf<String?>(null) }
-    val resume = remember { vm.lastPosition(doc.path) }
+    val resume = remember { if (vm.prefs.restorePosition) vm.lastPosition(doc.path) else null }
 
     LaunchedEffect(password) {
         load = LoadState.Loading
@@ -142,7 +161,14 @@ fun ViewerScreen(
     }
     DisposableEffect(Unit) { onDispose { session?.close() } }
 
-    val bg = if (colors.isDark) Color(0xFF0B0B0D) else Color(0xFFE4E5EA)
+    // Keep the screen awake while reading (setting).
+    DisposableEffect(vm.prefs.keepScreenOn) {
+        val window = (ctx as? Activity)?.window
+        if (vm.prefs.keepScreenOn) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+
+    val bg = viewerBackground(vm.prefs.viewerBg, colors.isDark)
     Box(Modifier.fillMaxSize().background(bg)) {
         val s = session
         when (val l = load) {
@@ -189,15 +215,33 @@ private fun loadImage(ctx: Context, uri: Uri): Bitmap? = try {
     }
 } catch (_: Throwable) { null }
 
-private fun Modifier.pinchToZoom(key: Any, onZoom: (Float, Offset) -> Unit): Modifier = pointerInput(key) {
+/**
+ * Two fingers: pinch-zoom + pan (consumed). One finger while zoomed: only the horizontal movement is read here
+ * (not consumed) so the list underneath still scrolls vertically with its normal fling.
+ */
+private fun Modifier.zoomPanGestures(
+    zoomNow: () -> Float,
+    singlePanEnabled: () -> Boolean,
+    onPinch: (centroid: Offset, pan: Offset, zoomChange: Float) -> Unit,
+    onPanX: (Float) -> Unit,
+): Modifier = pointerInput(Unit) {
     awaitEachGesture {
         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var pinched = false
         do {
             val event = awaitPointerEvent(PointerEventPass.Initial)
-            if (event.changes.count { it.pressed } >= 2) {
-                val zoom = event.calculateZoom()
-                if (zoom != 1f) onZoom(zoom, event.calculateCentroid(useCurrent = true))
+            val down = event.changes.count { it.pressed }
+            if (down >= 2) {
+                pinched = true
+                val z = event.calculateZoom()
+                val pan = event.calculatePan()
+                val c = event.calculateCentroid(useCurrent = true)
+                if (z != 1f || pan != Offset.Zero) onPinch(c, pan, z)
                 event.changes.forEach { if (it.positionChanged()) it.consume() }
+            } else if (down == 1 && !pinched && zoomNow() > 1.01f && singlePanEnabled()) {
+                val ch = event.changes.first { it.pressed }
+                val dx = ch.positionChange().x
+                if (dx != 0f) onPanX(dx)
             }
         } while (event.changes.any { it.pressed })
     }
@@ -209,23 +253,24 @@ private fun ViewerContent(
     doc: PdfDoc,
     session: PdfSession,
     resumePage: Int,
-    resumeScale: Float,
+    resumeZoom: Float,
     startEditing: Boolean,
     onClose: () -> Unit,
     onOpenOther: (File) -> Unit,
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
-    val colors = GlasmioTheme.colors
+    val prefs = vm.prefs
     val scope = rememberCoroutineScope()
     val pageCount = session.pageCount
 
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = resumePage.coerceIn(0, pageCount - 1))
-    val hScroll = rememberScrollState()
-    var scale by remember { mutableFloatStateOf(resumeScale.coerceIn(0.5f, 5f)) }
+    var zoom by remember { mutableFloatStateOf(resumeZoom.coerceIn(1f, MAX_ZOOM)) }
+    var tx by remember { mutableFloatStateOf(0f) }
+    var renderZoom by remember { mutableFloatStateOf(ceil(zoom * 2f) / 2f) }
     var chrome by remember { mutableStateOf(true) }
     var sizesVersion by remember { mutableIntStateOf(0) }
-    val editor = remember { EditorState() }
+    val editor = remember { EditorState(prefs.penColor, prefs.penWidthPct / 1000f) }
     var editing by remember { mutableStateOf(startEditing) }
 
     var showThumbs by remember { mutableStateOf(false) }
@@ -234,11 +279,12 @@ private fun ViewerContent(
     var showGoTo by remember { mutableStateOf(false) }
     var showPages by remember { mutableStateOf(false) }
     var showSignature by remember { mutableStateOf(false) }
+    var showJpg by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
 
     var vwPx by remember { mutableFloatStateOf(1080f) }
     var vhPx by remember { mutableFloatStateOf(1920f) }
-    var anchor by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var centered by remember { mutableStateOf(false) }
 
     LaunchedEffect(session) { session.preloadSizes { sizesVersion++ } }
 
@@ -247,47 +293,52 @@ private fun ViewerContent(
             val info = listState.layoutInfo
             val vis = info.visibleItemsInfo
             if (vis.isEmpty()) listState.firstVisibleItemIndex else {
-                val center = (info.viewportStartOffset + info.viewportEndOffset) / 2
+                // the page under the middle of what the user actually sees (the view is magnified by [zoom])
+                val center = info.viewportStartOffset + ((info.viewportEndOffset - info.viewportStartOffset) / 2)
                 (vis.firstOrNull { it.offset <= center && it.offset + it.size >= center } ?: vis.first()).index
             }
         }
     }
 
-    // ---- persist reading position
+    // ---- reading position
     DisposableEffect(session) {
         val owner = ctx as? LifecycleOwner
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_PAUSE) vm.savePosition(doc.path, currentPage, scale) }
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_PAUSE) vm.savePosition(doc.path, currentPage, zoom) }
         owner?.lifecycle?.addObserver(obs)
-        onDispose { vm.savePosition(doc.path, currentPage, scale); owner?.lifecycle?.removeObserver(obs) }
+        onDispose { vm.savePosition(doc.path, currentPage, zoom); owner?.lifecycle?.removeObserver(obs) }
     }
 
     val firstAspect = remember(sizesVersion) { session.cachedPageSize(0)?.let { it[1].toFloat() / it[0] } ?: 1.414f }
-    fun aspectOf(i: Int) = session.cachedPageSize(i)?.let { it[1].toFloat() / it[0] } ?: firstAspect
 
-    fun animateScale(target: Float) {
+    // ---- zoom / pan: a GPU transform of the whole page column (no re-layout per frame), pages re-render when it settles
+    fun clampTx(t: Float, z: Float): Float {
+        val extra = vwPx * (z - 1f)
+        return if (extra <= 0f) 0f else t.coerceIn(-extra, 0f)
+    }
+    fun zoomAbout(cx: Float, cy: Float, target: Float, panX: Float = 0f, panY: Float = 0f) {
+        val old = zoom
+        val nz = target.coerceIn(1f, MAX_ZOOM)
+        val ntx = clampTx(cx - (cx - tx) * (nz / old) + panX, nz)
+        // keep the same spot of the page under the fingers: scroll the list by the difference
+        listState.dispatchRawDelta(cy * (1f / old - 1f / nz) - panY / nz)
+        tx = ntx
+        zoom = nz
+    }
+    fun animateZoom(target: Float, cx: Float, cy: Float) {
         scope.launch {
-            val a = Animatable(scale)
-            a.animateTo(target.coerceIn(0.5f, 5f), spring(stiffness = Spring.StiffnessMediumLow)) { scale = value }
+            val a = Animatable(zoom)
+            a.animateTo(target.coerceIn(1f, MAX_ZOOM), spring(stiffness = Spring.StiffnessMediumLow)) { zoomAbout(cx, cy, value) }
         }
     }
-    fun goTo(page: Int) { scope.launch { listState.scrollToItem(page.coerceIn(0, pageCount - 1)) } }
-    fun fitPage() { anchor = null; animateScale(min(1f, (vhPx * 0.8f) / (vwPx * aspectOf(currentPage))).coerceAtLeast(0.5f)) }
-    fun fitWidth() { anchor = null; animateScale(1f) }
+    LaunchedEffect(Unit) {
+        // re-render pages at the new sharpness only after the gesture has settled (no recomposition per frame)
+        snapshotFlow { zoom }.collectLatest { z -> delay(170); renderZoom = ceil(z * 2f) / 2f }
+    }
+    LaunchedEffect(vwPx) {
+        if (!centered && vwPx > 1f) { centered = true; tx = clampTx(-(vwPx * (zoom - 1f)) / 2f, zoom) }
+    }
 
-    val onZoom: (Float, Offset) -> Unit = { zoom, centroid ->
-        val old = scale
-        val new = (old * zoom).coerceIn(0.5f, 5f)
-        if (new != old) {
-            anchor = if (old >= 1f && new >= 1f) ((hScroll.value + centroid.x) / (vwPx * old)) to centroid.x else null
-            scale = new
-        }
-    }
-    LaunchedEffect(scale) {
-        anchor?.let { (frac, sx) ->
-            withFrameNanos { }
-            hScroll.scrollTo((frac * vwPx * scale - sx).roundToInt().coerceAtLeast(0))
-        }
-    }
+    fun goTo(page: Int) { scope.launch { listState.scrollToItem(page.coerceIn(0, pageCount - 1)) } }
 
     // ---- editing helpers
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -324,54 +375,58 @@ private fun ViewerContent(
     }
     fun leaveEditing() { if (editor.dirty) confirmDiscard = true else { editing = false; editor.tool = Tool.Hand } }
 
-    BackHandler {
-        when {
-            editing -> leaveEditing()
-            else -> onClose()
-        }
-    }
+    BackHandler { if (editing) leaveEditing() else onClose() }
 
     val pageBackdrop = rememberLayerBackdrop()
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bookmarked = currentPage in vm.bookmarksOf(doc.path)
     val tapEnabled = !(editing && editor.tool != Tool.Hand)
+    val night = prefs.nightMode
+    val renderW = (((vwPx * renderZoom) / 16f).roundToInt() * 16).coerceIn(480, 2560)
 
     Box(Modifier.fillMaxSize()) {
         // ------------------------------------------------ pages (this layer is what the glass bars sample)
         Box(Modifier.fillMaxSize().glassBackdropSource(pageBackdrop).trackBackdropPosition(pageBackdrop)) {
-            BoxWithConstraints(Modifier.fillMaxSize().onSizeChanged { vwPx = it.width.toFloat(); vhPx = it.height.toFloat() }) {
-                val pageWpx = constraints.maxWidth * scale
-                val pageWdp = with(density) { pageWpx.toDp() }
-                val renderW = (ceil(pageWpx / 256f) * 256f).toInt().coerceIn(512, 2304)
+            Box(
+                Modifier.fillMaxSize().clipToBounds()
+                    .onSizeChanged { vwPx = it.width.toFloat(); vhPx = it.height.toFloat() }
+                    .zoomPanGestures(
+                        zoomNow = { zoom },
+                        singlePanEnabled = { !(editing && editor.tool != Tool.Hand) },
+                        onPinch = { c, pan, z -> zoomAbout(c.x, c.y, zoom * z, pan.x, pan.y) },
+                        onPanX = { dx -> tx = clampTx(tx + dx, zoom) },
+                    )
+                    .then(
+                        if (tapEnabled) Modifier.pointerInput(Unit) {
+                            detectTapGestures(
+                                onTap = { chrome = !chrome },
+                                onDoubleTap = { o -> if (zoom < 1.4f) animateZoom(prefs.doubleTapScale, o.x, o.y) else animateZoom(1f, o.x, o.y) },
+                            )
+                        } else Modifier
+                    ),
+            ) {
                 Box(
                     Modifier.fillMaxSize()
-                        .pinchToZoom(Unit, onZoom)
-                        .then(
-                            if (tapEnabled) Modifier.pointerInput(Unit) {
-                                detectTapGestures(
-                                    onTap = { chrome = !chrome },
-                                    onDoubleTap = { o ->
-                                        if (scale < 1.4f) {
-                                            anchor = if (scale >= 1f) ((hScroll.value + o.x) / (vwPx * scale)) to o.x else null
-                                            animateScale(2.6f)
-                                        } else { anchor = null; animateScale(1f) }
-                                    },
-                                )
-                            } else Modifier
-                        ),
-                    contentAlignment = Alignment.TopCenter,
+                        .graphicsLayer {
+                            transformOrigin = TransformOrigin(0f, 0f)
+                            scaleX = zoom; scaleY = zoom; translationX = tx
+                        }
+                        .layout { measurable, c ->
+                            // the list only needs to be as tall as the part that is actually visible
+                            val h = (c.maxHeight / zoom).roundToInt().coerceAtLeast(1)
+                            val p = measurable.measure(Constraints.fixed(c.maxWidth, h))
+                            layout(c.maxWidth, c.maxHeight) { p.place(0, 0) }
+                        },
                 ) {
-                    Row(Modifier.fillMaxHeight().horizontalScroll(hScroll)) {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.width(pageWdp).fillMaxHeight(),
-                            contentPadding = PaddingValues(top = topInset + 76.dp, bottom = bottomInset + if (editing) 190.dp else 110.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            items(count = pageCount, key = { it }) { i ->
-                                PageItem(session, i, renderW, sizesVersion, firstAspect, editor, editing)
-                            }
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = topInset + 76.dp, bottom = bottomInset + if (editing) 190.dp else 110.dp),
+                        verticalArrangement = Arrangement.spacedBy(prefs.pageGapDp.dp),
+                    ) {
+                        items(count = pageCount, key = { it }) { i ->
+                            PageItem(session, i, renderW, sizesVersion, firstAspect, editor, editing, night)
                         }
                     }
                 }
@@ -388,11 +443,12 @@ private fun ViewerContent(
             ) {
                 if (editing) EditTopBar(editor, onClose = ::leaveEditing, onSave = ::save)
                 else ReadTopBar(
-                    vm, doc, session, currentPage, bookmarked,
+                    session, doc, currentPage, bookmarked, night,
                     onBack = onClose, onSearch = { showSearch = true },
                     onBookmark = { vm.toggleBookmark(doc.path, currentPage) },
-                    onEdit = { editing = true }, onFitWidth = ::fitWidth, onFitPage = ::fitPage,
+                    onEdit = { editing = true }, onFitWidth = { animateZoom(1f, vwPx / 2f, vhPx / 2f) },
                     onGoTo = { showGoTo = true }, onBookmarks = { showBookmarks = true },
+                    onJpg = { showJpg = true }, onNight = { prefs.nightMode = !prefs.nightMode },
                 )
             }
             AnimatedVisibility(
@@ -404,8 +460,8 @@ private fun ViewerContent(
                 else ReadBottomBar(
                     currentPage, pageCount,
                     onPrev = { goTo(currentPage - 1) }, onNext = { goTo(currentPage + 1) }, onGoTo = { showGoTo = true },
-                    onZoomOut = { anchor = null; animateScale(scale / 1.3f) }, onZoomIn = { anchor = null; animateScale(scale * 1.3f) },
-                    onFit = { if (scale > 1.05f || scale < 0.95f) fitWidth() else fitPage() },
+                    onZoomOut = { animateZoom(zoom / 1.4f, vwPx / 2f, vhPx / 2f) },
+                    onZoomIn = { animateZoom(zoom * 1.4f, vwPx / 2f, vhPx / 2f) },
                     onThumbs = { showThumbs = true },
                 )
             }
@@ -415,6 +471,10 @@ private fun ViewerContent(
             if (showSearch) PdfSearchSheet(session, onPick = ::goTo, onDismiss = { showSearch = false })
             if (showBookmarks) BookmarksSheet(vm, doc.path, onPick = ::goTo, onDismiss = { showBookmarks = false })
             if (showPages) PagesEditorSheet(vm, session, onDismiss = { showPages = false }, onSaved = onOpenOther)
+            if (showJpg) JpgExportSheet(
+                pageCount, currentPage, prefs.jpgWidthPx, onDismiss = { showJpg = false },
+                onRun = { list -> vm.exportJpgs(session.source, session.renderFile, list) },
+            )
             if (showSignature) SignaturePadSheet(
                 onDone = { bmp -> editor.pendingImageId = editor.images.put(bmp); editor.tool = Tool.Signature },
                 onDismiss = { showSignature = false },
@@ -446,18 +506,33 @@ private fun ViewerContent(
     }
 }
 
+private val InvertMatrix = ColorMatrix(
+    floatArrayOf(
+        -1f, 0f, 0f, 0f, 255f,
+        0f, -1f, 0f, 0f, 255f,
+        0f, 0f, -1f, 0f, 255f,
+        0f, 0f, 0f, 1f, 0f,
+    )
+)
+
 @Composable
 private fun PageItem(
-    session: PdfSession, index: Int, renderW: Int, sizesVersion: Int, firstAspect: Float, editor: EditorState, editing: Boolean,
+    session: PdfSession, index: Int, renderW: Int, sizesVersion: Int, firstAspect: Float,
+    editor: EditorState, editing: Boolean, night: Boolean,
 ) {
     val aspect = session.cachedPageSize(index)?.let { it[1].toFloat() / it[0] } ?: firstAspect
     var bmp by remember(session, index) { mutableStateOf(session.peekPage(index, renderW)) }
     LaunchedEffect(session, index, renderW) {
-        if (session.peekPage(index, renderW) == null) delay(80) // let a pinch settle before spending time on a render
+        if (session.peekPage(index, renderW) == null) delay(60) // let a gesture settle before spending time on a render
         session.renderPage(index, renderW)?.let { bmp = it }
     }
-    Box(Modifier.fillMaxWidth().aspectRatio(1f / aspect).shadow(3.dp).background(Color.White)) {
-        bmp?.let { Image(it.asImageBitmap(), "Page ${index + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
+    Box(Modifier.fillMaxWidth().aspectRatio(1f / aspect).background(if (night) Color.Black else Color.White)) {
+        bmp?.let {
+            Image(
+                it.asImageBitmap(), "Page ${index + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds,
+                colorFilter = if (night) ColorFilter.colorMatrix(InvertMatrix) else null,
+            )
+        }
         EditorOverlay(editor, index, interactive = editing, modifier = Modifier.fillMaxSize())
     }
 }
@@ -466,9 +541,9 @@ private fun PageItem(
 
 @Composable
 private fun ReadTopBar(
-    vm: LibraryVm, doc: PdfDoc, session: PdfSession, currentPage: Int, bookmarked: Boolean,
+    session: PdfSession, doc: PdfDoc, currentPage: Int, bookmarked: Boolean, night: Boolean,
     onBack: () -> Unit, onSearch: () -> Unit, onBookmark: () -> Unit, onEdit: () -> Unit,
-    onFitWidth: () -> Unit, onFitPage: () -> Unit, onGoTo: () -> Unit, onBookmarks: () -> Unit,
+    onFitWidth: () -> Unit, onGoTo: () -> Unit, onBookmarks: () -> Unit, onJpg: () -> Unit, onNight: () -> Unit,
 ) {
     val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
@@ -481,19 +556,47 @@ private fun ReadTopBar(
             GlasmioIconButton(onSearch) { SfIcon("magnifyingglass", "Search in PDF") }
             GlasmioIconButton(onBookmark) { SfIcon(if (bookmarked) "bookmark.fill" else "bookmark", "Bookmark page ${currentPage + 1}") }
             GlasmioMenu(
-                expanded = menu, onExpandedChange = { menu = it }, itemCount = 7,
+                expanded = menu, onExpandedChange = { menu = it }, itemCount = 8,
                 anchor = { toggle -> GlasmioIconButton(toggle) { SfIcon("ellipsis", "More") } },
             ) { backdrop, close ->
                 GlasmioMenuItem("Edit PDF", { close(); onEdit() }, systemName = "pencil", backdrop = backdrop)
-                GlasmioMenuItem("Fit to width", { close(); onFitWidth() }, systemName = "arrow.up.left.and.arrow.down.right", backdrop = backdrop)
-                GlasmioMenuItem("Fit to page", { close(); onFitPage() }, systemName = "arrow.down.right.and.arrow.up.left", backdrop = backdrop)
+                GlasmioMenuItem("Save pages as JPG…", { close(); onJpg() }, systemName = "photo.on.rectangle.angled", backdrop = backdrop)
+                GlasmioMenuItem("Reset zoom", { close(); onFitWidth() }, systemName = "arrow.up.left.and.arrow.down.right", backdrop = backdrop)
                 GlasmioMenuItem("Go to page…", { close(); onGoTo() }, systemName = "number", backdrop = backdrop)
                 GlasmioMenuItem("Bookmarks", { close(); onBookmarks() }, systemName = "bookmark", backdrop = backdrop)
+                GlasmioMenuItem(if (night) "Night mode: on" else "Night mode: off", { close(); onNight() }, systemName = "moon", backdrop = backdrop)
                 GlasmioMenuItem("Share", { close(); FileOps.share(ctx, listOf(session.source)) }, systemName = "square.and.arrow.up", backdrop = backdrop)
                 GlasmioMenuItem("Print", { close(); FileOps.print(ctx, session.source) }, systemName = "printer", backdrop = backdrop)
             }
         },
     )
+}
+
+/** Same glass capsule language as the library dock. */
+@Composable
+private fun ReadBottomBar(
+    page: Int, count: Int,
+    onPrev: () -> Unit, onNext: () -> Unit, onGoTo: () -> Unit,
+    onZoomOut: () -> Unit, onZoomIn: () -> Unit, onThumbs: () -> Unit,
+) {
+    val colors = GlasmioTheme.colors
+    GlassSurface(
+        shape = Capsule(),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).navigationBarsPadding().padding(bottom = 10.dp).height(64.dp),
+    ) {
+        Row(Modifier.fillMaxSize().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            BarButton("chevron.left", "Previous page", page > 0, onPrev)
+            Text(
+                "${page + 1} / $count", color = colors.content, style = IosTypography.subheadline, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(Capsule()).clickable(onClick = onGoTo).padding(horizontal = 10.dp, vertical = 10.dp),
+            )
+            BarButton("chevron.right", "Next page", page < count - 1, onNext)
+            Box(Modifier.width(1.dp).height(26.dp).background(colors.separator))
+            BarButton("minus.magnifyingglass", "Zoom out", true, onZoomOut)
+            BarButton("plus.magnifyingglass", "Zoom in", true, onZoomIn)
+            BarButton("square.grid.2x2", "Page thumbnails", true, onThumbs)
+        }
+    }
 }
 
 @Composable
@@ -521,28 +624,6 @@ private fun BarButton(symbol: String, description: String, enabled: Boolean = tr
         contentAlignment = Alignment.Center,
     ) {
         SfIcon(symbol, description, size = 22.dp, modifier = Modifier.alpha(if (enabled) 1f else 0.35f))
-    }
-}
-
-@Composable
-private fun ReadBottomBar(
-    page: Int, count: Int,
-    onPrev: () -> Unit, onNext: () -> Unit, onGoTo: () -> Unit,
-    onZoomOut: () -> Unit, onZoomIn: () -> Unit, onFit: () -> Unit, onThumbs: () -> Unit,
-) {
-    val colors = GlasmioTheme.colors
-    GlasmioBottomToolbar(Modifier.padding(horizontal = 10.dp).navigationBarsPadding().padding(bottom = 10.dp)) {
-        BarButton("chevron.left", "Previous page", page > 0, onPrev)
-        Text(
-            "${page + 1} / $count", color = colors.content, style = IosTypography.subheadline, fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.clip(Capsule()).clickable(onClick = onGoTo).padding(horizontal = 8.dp, vertical = 8.dp),
-        )
-        BarButton("chevron.right", "Next page", page < count - 1, onNext)
-        Spacer(Modifier.width(2.dp))
-        BarButton("minus.magnifyingglass", "Zoom out", true, onZoomOut)
-        BarButton("plus.magnifyingglass", "Zoom in", true, onZoomIn)
-        BarButton("arrow.up.left.and.arrow.down.right", "Fit width or page", true, onFit)
-        BarButton("square.grid.2x2", "Page thumbnails", true, onThumbs)
     }
 }
 

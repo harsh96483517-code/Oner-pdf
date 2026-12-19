@@ -24,7 +24,7 @@ data class Thumb(val bitmap: Bitmap?, val pages: Int, val state: ThumbState)
  * Renders run on a background dispatcher, at most three at a time, and are cancelled with the composable that asked.
  */
 class ThumbnailRepository(private val context: Context) {
-    private val memory = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 12L).toInt().coerceAtLeast(8 * 1024 * 1024)) {
+    private val memory = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 7L).toInt().coerceAtLeast(16 * 1024 * 1024)) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
     private val gate = Semaphore(3)
@@ -97,6 +97,12 @@ class ThumbnailRepository(private val context: Context) {
         } catch (_: Throwable) {
             Thumb(null, 0, ThumbState.Error)
         }
+    }
+
+    fun clearAll() {
+        memory.evictAll()
+        dir.listFiles()?.forEach { it.delete() }
+        meta.edit().clear().apply()
     }
 
     fun forget(path: String) {

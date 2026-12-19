@@ -63,11 +63,11 @@ enum class Tool(val label: String, val symbol: String) {
 data class TextRequest(val page: Int, val x: Float, val y: Float, val isNote: Boolean)
 
 /** All state of one editing session, with undo/redo over immutable annotation lists. */
-class EditorState {
+class EditorState(initialColor: Int = 0xFFE53935.toInt(), initialPenWidth: Float = 0.004f) {
     val images = ImageRegistry()
     var tool by mutableStateOf(Tool.Hand)
-    var color by mutableIntStateOf(0xFFE53935.toInt())
-    var penWidth by mutableFloatStateOf(0.004f)
+    var color by mutableIntStateOf(initialColor)
+    var penWidth by mutableFloatStateOf(initialPenWidth.coerceIn(0.0015f, 0.012f))
     var textSize by mutableFloatStateOf(0.035f)
     var markKind by mutableStateOf(MarkKind.Highlight)
     var shapeKind by mutableStateOf(ShapeKind.Rect)

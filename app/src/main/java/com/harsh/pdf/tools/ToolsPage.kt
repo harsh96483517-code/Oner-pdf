@@ -47,6 +47,7 @@ import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdge
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
+import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 import io.github.neoruaa.glasmio.ui.GlasmioSlider
 import io.github.neoruaa.glasmio.ui.GlasmioSwitch
@@ -66,6 +67,7 @@ enum class ToolId(val title: String, val symbol: String, val blurb: String) {
     Watermark("Add watermark", "drop.fill", "Stamp text on every page"),
     PageNumbers("Add page numbers", "number", "Number every page"),
     ImagesToPdf("Images to PDF", "photo.on.rectangle", "Turn photos into pages"),
+    PdfToJpg("PDF to JPG", "photo.on.rectangle.angled", "Save pages as pictures"),
     Share("Share PDFs", "square.and.arrow.up", "Send one or more PDFs"),
     Print("Print PDF", "printer", "Use the system print dialog"),
     Protect("Protect PDF", "lock", "Add an open password"),
@@ -75,16 +77,17 @@ enum class ToolId(val title: String, val symbol: String, val blurb: String) {
 private val sections = listOf(
     "ORGANISE" to listOf(ToolId.Merge, ToolId.Split, ToolId.Extract, ToolId.Rotate, ToolId.Reorder),
     "OPTIMISE & STAMP" to listOf(ToolId.Compress, ToolId.Watermark, ToolId.PageNumbers),
-    "CONVERT & SHARE" to listOf(ToolId.ImagesToPdf, ToolId.Share, ToolId.Print),
+    "CONVERT & SHARE" to listOf(ToolId.ImagesToPdf, ToolId.PdfToJpg, ToolId.Share, ToolId.Print),
     "SECURITY" to listOf(ToolId.Protect, ToolId.Unlock),
 )
 
 @Composable
-fun ToolsPage(gridState: LazyGridState, bottomInset: Dp, onTool: (ToolId) -> Unit) {
+fun ToolsPage(gridState: LazyGridState, bottomInset: Dp, onSettings: () -> Unit, onTool: (ToolId) -> Unit) {
     val collapse = rememberGlasmioHeaderCollapse(gridState)
     val edge = rememberGlasmioHeaderScrollEdge(gridState)
     GlasmioPinnedPage(
-        title = "Tools", scrollBarState = gridState, bottomPadding = bottomInset, actions = {},
+        title = "Tools", scrollBarState = gridState, bottomPadding = bottomInset,
+        actions = { GlasmioIconButton(onSettings) { SfIcon("gearshape", "Settings") } },
         collapseProgress = collapse, topBarBlurProgress = edge,
     ) { padding ->
         LazyVerticalGrid(
@@ -237,6 +240,7 @@ fun ToolFlow(vm: LibraryVm, tool: ToolId, onDone: () -> Unit, onOpenDoc: (File) 
                 OpResult(listOf(out), "Saved “${out.name}”")
             }
         }
+        ToolId.PdfToJpg -> JpgTool(vm, picked.first(), onDone)
         ToolId.ImagesToPdf -> PromptDialog(
             title = "${images.size} image${if (images.size == 1) "" else "s"} → PDF", message = "Name of the new file", initial = "Images",
             confirmLabel = "Create", onDismiss = onDone,
@@ -253,7 +257,7 @@ fun ToolFlow(vm: LibraryVm, tool: ToolId, onDone: () -> Unit, onOpenDoc: (File) 
     }
 }
 
-private fun parseRanges(text: String, total: Int): List<IntRange> {
+internal fun parseRanges(text: String, total: Int): List<IntRange> {
     val out = ArrayList<IntRange>()
     for (part in text.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }) {
         val bits = part.split('-').map { it.trim() }
@@ -389,5 +393,54 @@ private fun NumbersSheet(onDismiss: () -> Unit, onRun: (NumberPos, Int, Int) -> 
             },
             size = GlasmioButtonSize.Large, modifier = Modifier.fillMaxWidth(),
         ) { Text("Add numbers", color = colors.content, fontWeight = FontWeight.SemiBold) }
+    }
+}
+
+
+@Composable
+private fun JpgTool(vm: LibraryVm, doc: PdfDoc, onDone: () -> Unit) {
+    var pages by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(doc.path) {
+        val n = withContext(Dispatchers.IO) { runCatching { PdfOps.pageCount(doc.file) } }
+        n.onSuccess { pages = it }.onFailure { vm.toast(PdfOps.friendly(it), true); onDone() }
+    }
+    pages?.let { n ->
+        JpgExportSheet(n, null, vm.prefs.jpgWidthPx, onDismiss = onDone) { list -> vm.exportJpgs(doc.file, doc.file, list) }
+    }
+}
+
+/** Choose which pages to save as JPG (all, the page being read, or a range). [onRun] gets 0-based page numbers. */
+@Composable
+fun JpgExportSheet(pageCount: Int, currentPage: Int?, widthPx: Int, onDismiss: () -> Unit, onRun: (List<Int>) -> Unit) {
+    val colors = GlasmioTheme.colors
+    var mode by remember { mutableIntStateOf(0) } // 0 all, 1 current, 2 range
+    var range by remember { mutableStateOf("1-${minOf(3, pageCount)}") }
+    val parsed: Result<List<Int>> = remember(mode, range, pageCount, currentPage) {
+        runCatching {
+            when (mode) {
+                0 -> (0 until pageCount).toList()
+                1 -> listOf(requireNotNull(currentPage))
+                else -> parseRanges(range, pageCount).flatMap { r -> r.map { it - 1 } }.distinct().sorted().also { require(it.isNotEmpty()) { "Enter at least one page." } }
+            }
+        }
+    }
+    val items = buildList {
+        add(0 to "All pages")
+        if (currentPage != null) add(1 to "This page")
+        add(2 to "Range")
+    }
+    OptionSheet("Save pages as JPG", onDismiss) {
+        Text("$pageCount page${if (pageCount == 1) "" else "s"} in this PDF · pictures are $widthPx px wide (change in Settings)", style = IosTypography.footnote, color = colors.secondaryContent)
+        GlasmioSegmentedControl(items, mode, { mode = it }, Modifier.fillMaxWidth())
+        if (mode == 2) {
+            GlasmioTextField(range, { range = it }, placeholder = "e.g. 1-3, 5, 8-10")
+            parsed.exceptionOrNull()?.let { Text(it.message ?: "Invalid range", style = IosTypography.footnote, color = colors.destructive) }
+        }
+        val count = parsed.getOrNull()?.size ?: 0
+        GlasmioButton(
+            onClick = { parsed.getOrNull()?.let { onDismiss(); onRun(it) } },
+            enabled = parsed.isSuccess, size = GlasmioButtonSize.Large, modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (count > 0) "Save $count JPG${if (count == 1) "" else "s"}" else "Save as JPG", color = colors.content, fontWeight = FontWeight.SemiBold) }
+        Text("Saved in Pictures/HARSH PDF, so they also appear in your gallery.", style = IosTypography.footnote, color = colors.secondaryContent)
     }
 }

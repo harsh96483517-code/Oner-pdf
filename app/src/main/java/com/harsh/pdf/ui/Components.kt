@@ -3,7 +3,6 @@
 package com.harsh.pdf.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -81,7 +80,6 @@ import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import kotlinx.coroutines.delay
 
-const val THUMB_W = 420
 val PdfRed = Color(0xFFFF453A)
 
 fun relTime(ms: Long): String {
@@ -97,31 +95,36 @@ fun relTime(ms: Long): String {
 }
 
 @Composable
-fun rememberThumb(vm: LibraryVm, doc: PdfDoc): State<Thumb?> =
-    produceState<Thumb?>(vm.thumbs.peek(doc, THUMB_W), doc.path, doc.modifiedMs, doc.sizeBytes) {
-        if (value == null) value = vm.thumbs.load(doc, THUMB_W)
+fun rememberThumb(vm: LibraryVm, doc: PdfDoc): State<Thumb?> {
+    val w = vm.prefs.thumbWidth
+    return produceState<Thumb?>(vm.thumbs.peek(doc, w), doc.path, doc.modifiedMs, doc.sizeBytes, w) {
+        if (value == null) value = vm.thumbs.load(doc, w)
     }
+}
 
-/** Real first-page render of the PDF, with loading / protected / corrupted placeholders. */
+/**
+ * The first page of a PDF, always shown completely (never cropped): the page keeps its own aspect ratio, is centred
+ * on a soft tile, and gets a hairline border instead of a heavy shadow (cheaper while scrolling).
+ */
 @Composable
-fun PdfThumbnail(thumb: Thumb?, modifier: Modifier = Modifier) {
+fun PdfThumbnail(thumb: Thumb?, modifier: Modifier = Modifier, inset: androidx.compose.ui.unit.Dp = 10.dp, radius: androidx.compose.ui.unit.Dp = 4.dp) {
     val colors = GlasmioTheme.colors
     Box(modifier.background(colors.systemGray5), contentAlignment = Alignment.Center) {
         val bmp = thumb?.bitmap
+        val pageShape = androidx.compose.foundation.shape.RoundedCornerShape(radius)
         when {
             bmp != null -> Image(
-                bitmap = bmp.asImageBitmap(), contentDescription = null,
-                contentScale = ContentScale.Fit, alignment = Alignment.Center, modifier = Modifier.fillMaxSize(),
+                bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.FillBounds,
+                modifier = Modifier.padding(inset).aspectRatio(bmp.width.toFloat() / bmp.height.toFloat())
+                    .clip(pageShape).border(0.5.dp, colors.separator, pageShape),
             )
             thumb?.state == ThumbState.Encrypted -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                SfIcon("lock.fill", "Password protected", tint = colors.secondaryContent, size = 30.dp)
-                Spacer(Modifier.height(6.dp))
-                Text("Protected", style = IosTypography.caption1, color = colors.secondaryContent)
+                SfIcon("lock.fill", "Password protected", tint = colors.secondaryContent, size = 28.dp)
+                Spacer(Modifier.height(4.dp))
+                Text("Protected", style = IosTypography.caption2, color = colors.secondaryContent)
             }
             thumb?.state == ThumbState.Error -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                SfIcon("exclamationmark.triangle", "Cannot preview", tint = colors.secondaryContent, size = 30.dp)
-                Spacer(Modifier.height(6.dp))
-                Text("Can’t preview", style = IosTypography.caption1, color = colors.secondaryContent)
+                SfIcon("exclamationmark.triangle", "Cannot preview", tint = colors.secondaryContent, size = 26.dp)
             }
             else -> {
                 val t = rememberInfiniteTransition(label = "shimmer")
@@ -129,7 +132,10 @@ fun PdfThumbnail(thumb: Thumb?, modifier: Modifier = Modifier) {
                     0.25f, 0.7f,
                     infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "a",
                 )
-                Box(Modifier.fillMaxSize().graphicsLayer { alpha = a }.background(colors.separator))
+                Box(
+                    Modifier.padding(inset).aspectRatio(0.707f).clip(pageShape)
+                        .graphicsLayer { alpha = a }.background(colors.separator),
+                )
             }
         }
     }
@@ -138,8 +144,8 @@ fun PdfThumbnail(thumb: Thumb?, modifier: Modifier = Modifier) {
 @Composable
 fun PdfBadge(modifier: Modifier = Modifier) {
     Box(
-        modifier.clip(Capsule()).background(PdfRed).padding(horizontal = 7.dp, vertical = 2.dp),
-    ) { Text("PDF", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold) }
+        modifier.clip(Capsule()).background(PdfRed).padding(horizontal = 6.dp, vertical = 1.dp),
+    ) { Text("PDF", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold) }
 }
 
 @Composable
@@ -159,6 +165,19 @@ fun SelectBadge(selected: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
+private fun metaLine(vm: LibraryVm, doc: PdfDoc, thumb: Thumb?, pages: Int?): String {
+    val parts = ArrayList<String>(2)
+    if (vm.prefs.showPages) parts.add(
+        when {
+            thumb?.state == ThumbState.Encrypted -> "Protected"
+            pages != null -> "$pages page${if (pages == 1) "" else "s"}"
+            else -> "… pages"
+        }
+    )
+    if (vm.prefs.showSize) parts.add(formatSize(doc.sizeBytes))
+    return parts.joinToString(" · ")
+}
+
 @Composable
 fun PdfCard(
     vm: LibraryVm,
@@ -174,67 +193,49 @@ fun PdfCard(
     val colors = GlasmioTheme.colors
     val thumb by rememberThumb(vm, doc)
     val pages = thumb?.pages?.takeIf { it > 0 } ?: vm.thumbs.cachedPages(doc)
-    val press by animateFloatAsState(if (selected) 0.93f else 1f, spring(0.6f, Spring.StiffnessMediumLow), label = "sel")
-    val appear = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { appear.animateTo(1f, spring(0.82f, Spring.StiffnessLow)) }
-    val cardShape = ContinuousRoundedRectangle(22.dp)
-    val thumbShape = ContinuousRoundedRectangle(18.dp)
+    val press by animateFloatAsState(if (selected) 0.94f else 1f, spring(0.65f, Spring.StiffnessMedium), label = "sel")
+    val tile = ContinuousRoundedRectangle(20.dp)
 
     Column(
         modifier
-            .graphicsLayer {
-                scaleX = press * (0.92f + 0.08f * appear.value); scaleY = scaleX
-                alpha = appear.value; translationY = (1f - appear.value) * 24f
-            }
-            .clip(cardShape)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(bottom = 4.dp),
+            .graphicsLayer { scaleX = press; scaleY = press }
+            .clip(ContinuousRoundedRectangle(22.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) {
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(0.74f)
-                .shadow(if (colors.isDark) 0.dp else 8.dp, thumbShape, ambientColor = Color(0x22000000), spotColor = Color(0x33000000))
-                .clip(thumbShape),
-        ) {
+        Box(Modifier.fillMaxWidth().aspectRatio(0.76f).clip(tile)) {
             PdfThumbnail(thumb, Modifier.fillMaxSize())
-            if (selected) {
-                // Frosted selection highlight.
-                Box(
-                    Modifier.fillMaxSize()
-                        .background(Brush.verticalGradient(listOf(Color.White.copy(0.30f), colors.accent.copy(0.18f))))
-                        .border(2.5.dp, colors.accent, thumbShape),
-                )
-            }
-            PdfBadge(Modifier.align(Alignment.TopStart).padding(8.dp))
+            if (selected) Box(
+                Modifier.fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(Color.White.copy(0.26f), colors.accent.copy(0.20f))))
+                    .border(2.5.dp, colors.accent, tile),
+            )
             androidx.compose.animation.AnimatedVisibility(
                 visible = selecting, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
                 enter = scaleIn(spring(0.6f)) + fadeIn(), exit = scaleOut() + fadeOut(),
             ) { SelectBadge(selected) }
-            if (!selecting) {
-                Box(
-                    Modifier.align(Alignment.BottomEnd).padding(6.dp).size(30.dp).clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.38f)).clickable(onClick = onMenu),
-                    contentAlignment = Alignment.Center,
-                ) { SfIcon("ellipsis", "More options", tint = Color.White, size = 16.dp) }
-            }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            doc.title, style = IosTypography.subheadline, fontWeight = FontWeight.SemiBold, color = colors.content,
-            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 4.dp),
-        )
-        val meta = buildString {
-            append(
-                when {
-                    thumb?.state == ThumbState.Encrypted -> "Protected"
-                    pages != null -> "$pages page${if (pages == 1) "" else "s"}"
-                    else -> "… pages"
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    doc.title, style = IosTypography.subheadline, fontWeight = FontWeight.SemiBold, color = colors.content,
+                    maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                    PdfBadge()
+                    val meta = metaLine(vm, doc, thumb, pages)
+                    if (meta.isNotEmpty()) Text(
+                        meta, style = IosTypography.caption1, color = colors.secondaryContent, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 6.dp),
+                    )
                 }
-            )
-            append(" · ").append(formatSize(doc.sizeBytes))
-        }
-        Text(meta, style = IosTypography.caption1, color = colors.secondaryContent, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
-        if (openedAt != null) {
-            Text("Opened ${relTime(openedAt)}", style = IosTypography.caption2, color = colors.tertiaryContent, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp))
+                if (openedAt != null && vm.prefs.showOpened) {
+                    Text("Opened ${relTime(openedAt)}", style = IosTypography.caption2, color = colors.tertiaryContent, maxLines = 1)
+                }
+            }
+            if (!selecting) Box(
+                Modifier.size(34.dp).clip(CircleShape).clickable(onClick = onMenu),
+                contentAlignment = Alignment.Center,
+            ) { SfIcon("ellipsis", "More options", tint = colors.secondaryContent, size = 18.dp) }
         }
     }
 }
@@ -262,14 +263,17 @@ fun PdfRow(
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(54.dp).aspectRatio(0.74f).clip(ContinuousRoundedRectangle(10.dp))) {
-            PdfThumbnail(thumb, Modifier.fillMaxSize())
+        Box(Modifier.width(60.dp).aspectRatio(0.76f).clip(ContinuousRoundedRectangle(10.dp))) {
+            PdfThumbnail(thumb, Modifier.fillMaxSize(), inset = 4.dp, radius = 2.dp)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(doc.title, style = IosTypography.body, fontWeight = FontWeight.SemiBold, color = colors.content, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val meta = (if (pages != null) "$pages p · " else "") + formatSize(doc.sizeBytes) + (subtitleExtra?.let { " · $it" } ?: "")
-            Text(meta, style = IosTypography.footnote, color = colors.secondaryContent, maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                PdfBadge()
+                val meta = metaLine(vm, doc, thumb, pages) + (subtitleExtra?.let { " · $it" } ?: "")
+                Text(meta, style = IosTypography.footnote, color = colors.secondaryContent, maxLines = 1, modifier = Modifier.padding(start = 6.dp))
+            }
         }
         Spacer(Modifier.width(8.dp))
         if (selecting) SelectBadge(selected)
@@ -329,11 +333,10 @@ fun StateView(
 
 @Composable
 fun HarshLogo(size: androidx.compose.ui.unit.Dp = 30.dp) {
-    Box(
-        Modifier.size(size).clip(ContinuousRoundedRectangle(size * 0.3f))
-            .background(Brush.linearGradient(listOf(Color(0xFF2E9BFF), Color(0xFF0A4DFF)))),
-        contentAlignment = Alignment.Center,
-    ) { Text("H", color = Color.White, fontWeight = FontWeight.Black, fontSize = (size.value * 0.58f).sp) }
+    Image(
+        painter = androidx.compose.ui.res.painterResource(com.harsh.pdf.R.drawable.harsh_logo),
+        contentDescription = "HARSH PDF", modifier = Modifier.size(size),
+    )
 }
 
 /** Glass message capsule shown at the top (success / error). */
