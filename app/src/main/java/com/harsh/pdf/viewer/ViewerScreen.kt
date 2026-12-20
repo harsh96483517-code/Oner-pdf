@@ -602,6 +602,24 @@ private fun ReadTopBar(
 }
 
 @Composable
+private fun EditTopBar(editor: EditorState, onClose: () -> Unit, onSave: () -> Unit) {
+    val colors = GlasmioTheme.colors
+    GlasmioTopBar(
+        title = "Edit PDF",
+        modifier = Modifier.fillMaxWidth().statusBarsPadding(),
+        collapseProgress = 1f,
+        navigation = { GlasmioIconButton(onClose) { SfIcon("xmark", "Close editor") } },
+        actions = {
+            GlasmioIconButton({ editor.undo() }, enabled = editor.canUndo) { SfIcon("arrow.uturn.backward", "Undo") }
+            GlasmioIconButton({ editor.redo() }, enabled = editor.canRedo) { SfIcon("arrow.uturn.forward", "Redo") }
+            GlasmioButton(onSave, enabled = editor.anns.isNotEmpty() && editor.dirty, size = GlasmioButtonSize.Medium) {
+                Text("Save", color = colors.content, fontWeight = FontWeight.SemiBold)
+            }
+        },
+    )
+}
+
+@Composable
 private fun EditBottomBar(editor: EditorState, onSelect: (Tool) -> Unit, onPages: () -> Unit) {
     val colors = GlasmioTheme.colors
     Column(Modifier.navigationBarsPadding().padding(bottom = 8.dp)) {
