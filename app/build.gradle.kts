@@ -4,12 +4,14 @@ plugins {
 }
 
 // Set by the GitHub workflow so every build has a higher version than the previous one (in-app updates compare them).
+val csMajor = providers.gradleProperty("compileSdkMajor").orNull?.toIntOrNull() ?: 37
+val csMinor = providers.gradleProperty("compileSdkMinor").orNull?.toIntOrNull() ?: 1
 val appVersionCode = providers.gradleProperty("appVersionCode").orNull?.toIntOrNull() ?: 1
 val appVersionName = providers.gradleProperty("appVersionName").orNull ?: "1.1.0"
 
 android {
     namespace = "com.harsh.pdf"
-    compileSdk { version = release(37) { minorApiLevel = 1 } }
+    compileSdk { version = release(csMajor) { minorApiLevel = csMinor } }
     defaultConfig {
         applicationId = "com.harsh.pdf"
         minSdk = 31

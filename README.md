@@ -15,6 +15,14 @@ App ek baar **“All files access”** maangti hai. Isse hi saare PDFs apne aap 
 delete/rename bina har baar system prompt ke chalte hain. Permission na do to bhi **Open a PDF** se
 single PDF dekh/edit sakte ho.
 
+## Glasmio apne aap update (Liquid Glass engine)
+- `glasmio.version` file batati hai kaunsa Glasmio use ho: `latest` (default, naya release), `v0.1.7` jaisa pinned tag, ya `bundled` (repo wali copy).
+- Har build se pehle `scripts/update_glasmio.py` `github.com/NEORUAA/Glasmio` ka release download karta hai, zaroori modules `glasmio/` me daalta hai,
+  hamare 8 extra dock icons phir se patch karta hai, aur AGP / compileSdk / NDK jaisi build settings us release se le leta hai.
+- Agar naye Glasmio ke saath build fail ho jaye (API badal gaya), workflow apne aap repo me rakhi **bundled Glasmio 0.1.6** se dobara build karta hai. Build kabhi nahi tootta.
+- Kaun sa Glasmio use hua: Actions log me "Glasmio vX is ready", GitHub Release notes me, aur app me Settings → About → *Liquid Glass engine*.
+- Glasmio library APK ke andar compile hoti hai, isliye naya Glasmio users ko usi in-app update popup se milta hai.
+
 ## In-app update (GitHub)
 - Workflow har push par APK banata hai. **Default branch** par push hone par wo automatically ek **GitHub Release** (`v1.1.<run number>`) banakar APK attach kar deta hai.
 - App start par (aur Settings → *Check for updates now*) `github.com/harsh96483517-code/Oner-pdf` ka latest release dekhti hai. Naya version mile to popup aata hai → **Update now** → APK download → Android installer.

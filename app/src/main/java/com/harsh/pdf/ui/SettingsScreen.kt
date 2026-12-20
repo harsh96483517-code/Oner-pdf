@@ -40,6 +40,7 @@ fun SettingsScreen(vm: LibraryVm, onGrantAccess: () -> Unit, onClose: () -> Unit
     val prefs = vm.prefs
     val colors = GlasmioTheme.colors
     val ctx = LocalContext.current
+    val glass = remember { runCatching { ctx.assets.open("glasmio_version.txt").bufferedReader().use { it.readText().trim() } }.getOrNull().orEmpty() }
     val version = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "1.0" }
     val listState = rememberLazyListState()
     val collapse = rememberGlasmioHeaderCollapse(listState)
@@ -161,6 +162,7 @@ fun SettingsScreen(vm: LibraryVm, onGrantAccess: () -> Unit, onClose: () -> Unit
             item {
                 GlasmioGroupedList {
                     Action("HARSH PDF", "info.circle", "Version $version", first = true) { }
+                    Action("Liquid Glass engine", "sparkles", "Glasmio ${glass.removePrefix("v").ifBlank { "?" }}") { }
                     Action("Reset all settings", "arrow.counterclockwise", destructive = true) { confirmReset = true }
                 }
             }
