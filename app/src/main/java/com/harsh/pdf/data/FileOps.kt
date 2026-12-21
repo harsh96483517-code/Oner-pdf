@@ -53,6 +53,25 @@ object FileOps {
         return try { MediaStore.createDeleteRequest(context.contentResolver, uris) } catch (_: Exception) { null }
     }
 
+    /**
+     * Really moves a PDF into [destDir]: the file leaves its old folder completely. Uses a rename when possible and
+     * copy + delete across storage volumes. Never overwrites: a clashing name gets "(2)". Returns the new file, or null.
+     */
+    fun move(context: Context, src: File, destDir: File): File? {
+        if (!src.exists()) return null
+        if (!destDir.exists() && !destDir.mkdirs()) return null
+        val same = try { src.parentFile?.canonicalPath == destDir.canonicalPath } catch (_: Exception) { false }
+        if (same) return src
+        val dst = uniqueFile(destDir, src.nameWithoutExtension, src.extension.ifEmpty { "pdf" })
+        val ok = src.renameTo(dst) || try {
+            src.copyTo(dst, overwrite = false)
+            if (src.delete()) true else { dst.delete(); false }
+        } catch (_: Exception) { dst.delete(); false }
+        if (!ok) return null
+        MediaScannerConnection.scanFile(context, arrayOf(src.absolutePath, dst.absolutePath), null, null)
+        return dst
+    }
+
     fun rename(context: Context, path: String, newBaseName: String): File? {
         val clean = newBaseName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").removeSuffix(".pdf").removeSuffix(".PDF")
         if (clean.isBlank()) return null

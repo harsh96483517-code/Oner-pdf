@@ -46,7 +46,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.harsh.pdf.LibraryVm
-import com.harsh.pdf.data.PdfCollection
 import com.harsh.pdf.data.PdfDoc
 import com.harsh.pdf.data.RecentEntry
 import com.harsh.pdf.data.SortMode
@@ -85,9 +84,8 @@ class PageActions(
     val grantAccess: () -> Unit,
     val pickPdf: () -> Unit,
     val newFolder: () -> Unit,
-    val folderMenu: (PdfCollection) -> Unit,
-    val openCollection: (PdfCollection) -> Unit,
-    val openDeviceFolder: (String) -> Unit,
+    val folderMenu: (java.io.File) -> Unit,
+    val openFolder: (String) -> Unit,
     val openSettings: () -> Unit,
 )
 
@@ -361,9 +359,16 @@ fun FoldersPage(
     val collapse = rememberGlasmioHeaderCollapse(gridState)
     val edge = rememberGlasmioHeaderScrollEdge(gridState)
     var sortByCount by remember { mutableStateOf(false) }
-    val mine = vm.collections.let { l -> if (sortByCount) l.sortedByDescending { it.paths.size } else l.sortedBy { it.name.lowercase() } }
+    val myDirs = vm.myFolders
     val allDevice = vm.deviceFolders
-    val device = remember(allDevice, sortByCount) { if (sortByCount) allDevice.sortedByDescending { it.second.size } else allDevice }
+    val mine = remember(myDirs, vm.docs, sortByCount) {
+        myDirs.map { dir -> dir to vm.docsInFolder(dir.absolutePath) }
+            .let { l -> if (sortByCount) l.sortedByDescending { it.second.size } else l }
+    }
+    val device = remember(allDevice, myDirs, sortByCount) {
+        val mineSet = myDirs.map { it.absolutePath }.toSet()
+        allDevice.filter { it.first !in mineSet }.let { l -> if (sortByCount) l.sortedByDescending { it.second.size } else l }
+    }
     var sortOpen by remember { mutableStateOf(false) }
     GlasmioPinnedPage(
         title = "Folders", scrollBarState = gridState, bottomPadding = bottomInset,
@@ -391,17 +396,16 @@ fun FoldersPage(
                 if (mine.isEmpty()) fullSpan("mine-empty") {
                     StateView(
                         "folder.badge.plus", "Create your first folder",
-                        "Folders are collections: group PDFs together without moving or changing the files.",
+                        "These are real folders on your phone. When you move a PDF here it leaves its old folder completely.",
                         primaryLabel = "New folder", onPrimary = actions.newFolder,
                     )
                 }
-                items(mine, key = { "c" + it.id }) { c ->
-                    val docs = remember(c, vm.docs, vm.sortMode) { vm.docsIn(c) }
-                    FolderCard(vm, c.name, docs, virtual = true, onClick = { actions.openCollection(c) }, onMenu = { actions.folderMenu(c) }, modifier = Modifier.animateItem())
+                items(mine, key = { "c" + it.first.absolutePath }) { (dir, docs) ->
+                    FolderCard(vm, dir.name, docs, mine = true, onClick = { actions.openFolder(dir.absolutePath) }, onMenu = { actions.folderMenu(dir) }, modifier = Modifier.animateItem())
                 }
                 if (device.isNotEmpty()) fullSpan("dev-h") { SectionLabel("ON THIS DEVICE") }
                 items(device, key = { "d" + it.first }) { (path, docs) ->
-                    FolderCard(vm, java.io.File(path).name.ifEmpty { path }, docs, virtual = false, onClick = { actions.openDeviceFolder(path) }, onMenu = null, modifier = Modifier.animateItem())
+                    FolderCard(vm, java.io.File(path).name.ifEmpty { path }, docs, mine = false, onClick = { actions.openFolder(path) }, onMenu = null, modifier = Modifier.animateItem())
                 }
             }
         }
@@ -429,7 +433,7 @@ private fun MiniPage(vm: LibraryVm, doc: PdfDoc, modifier: Modifier) {
 /** iOS-Files style folder: real first pages peek out of a frosted folder front. */
 @Composable
 fun FolderCard(
-    vm: LibraryVm, name: String, docs: List<PdfDoc>, virtual: Boolean,
+    vm: LibraryVm, name: String, docs: List<PdfDoc>, mine: Boolean,
     onClick: () -> Unit, onMenu: (() -> Unit)?, modifier: Modifier = Modifier,
 ) {
     val colors = GlasmioTheme.colors
@@ -478,7 +482,7 @@ fun FolderCard(
         }
         Spacer(Modifier.height(8.dp))
         Text(name, style = IosTypography.subheadline, fontWeight = FontWeight.SemiBold, color = colors.content, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp))
-        Text("${docs.size} PDF${if (docs.size == 1) "" else "s"}${if (virtual) "" else " · on device"}", style = IosTypography.caption1, color = colors.secondaryContent, modifier = Modifier.padding(horizontal = 6.dp))
+        Text("${docs.size} PDF${if (docs.size == 1) "" else "s"}${if (mine) "" else " · on device"}", style = IosTypography.caption1, color = colors.secondaryContent, modifier = Modifier.padding(horizontal = 6.dp))
     }
 }
 
@@ -487,7 +491,6 @@ fun FolderDetailPage(
     vm: LibraryVm,
     title: String,
     docs: List<PdfDoc>,
-    isCollection: Boolean,
     gridState: LazyGridState,
     selection: Selection,
     bottomInset: Dp,
@@ -519,8 +522,8 @@ fun FolderDetailPage(
                 if (docs.isEmpty()) fullSpan("empty") {
                     StateView(
                         "folder", "This folder is empty",
-                        if (isCollection) "Add PDFs here, or use “Move to folder” from the library." else "No PDFs in this folder.",
-                        primaryLabel = if (onAddPdfs != null) "Add PDFs" else null, onPrimary = onAddPdfs,
+                        "Nothing in here yet. Tap + to move PDFs into this folder, or use “Move to folder” from the library.",
+                        primaryLabel = if (onAddPdfs != null) "Move PDFs here" else null, onPrimary = onAddPdfs,
                     )
                 }
             },
@@ -538,24 +541,24 @@ fun SearchResults(
     actions: PageActions,
 ) {
     val q = vm.query.trim().lowercase()
-    val colMatches = vm.collections.filter { it.name.lowercase().contains(q) }
-    val deviceMatches = remember(vm.deviceFolders, q) { vm.deviceFolders.filter { java.io.File(it.first).name.lowercase().contains(q) }.take(6) }
+    val folderMatches = remember(vm.deviceFolders, vm.myFolders, q) {
+        val withDocs = vm.deviceFolders.map { it.first to it.second.size }
+        val empty = vm.myFolders.map { it.absolutePath }.filter { p -> withDocs.none { it.first == p } }.map { it to 0 }
+        (withDocs + empty).filter { java.io.File(it.first).name.lowercase().contains(q) }.take(8)
+    }
     val docs = vm.searchResults
     val state = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     DocGrid(
         vm, docs, state, padding, selection, actions,
         header = {
-            if (colMatches.isNotEmpty() || deviceMatches.isNotEmpty()) {
+            if (folderMatches.isNotEmpty()) {
                 fullSpan("folders-h") { SectionLabel("FOLDERS") }
-                colMatches.forEach { c ->
-                    fullSpan("sc" + c.id) { FolderRowItem(c.name, "${c.paths.size} PDFs") { actions.openCollection(c) } }
-                }
-                deviceMatches.forEach { (path, list) ->
-                    fullSpan("sd$path") { FolderRowItem(java.io.File(path).name, "${list.size} PDFs · device") { actions.openDeviceFolder(path) } }
+                folderMatches.forEach { (path, n) ->
+                    fullSpan("sd$path") { FolderRowItem(java.io.File(path).name, "$n PDF${if (n == 1) "" else "s"}") { actions.openFolder(path) } }
                 }
             }
             if (docs.isNotEmpty()) fullSpan("docs-h") { SectionLabel("PDFS · ${docs.size}") }
-            if (docs.isEmpty() && colMatches.isEmpty() && deviceMatches.isEmpty()) fullSpan("none") {
+            if (docs.isEmpty() && folderMatches.isEmpty()) fullSpan("none") {
                 StateView("magnifyingglass", "No results", "Nothing matches “${vm.query.trim()}”. Try a shorter name, part of a folder name, or the document title.")
             }
         },

@@ -40,7 +40,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.harsh.pdf.LibraryVm
 import com.harsh.pdf.data.FileOps
-import com.harsh.pdf.data.PdfCollection
 import com.harsh.pdf.data.PdfDoc
 import com.harsh.pdf.tools.ToolFlow
 import com.harsh.pdf.tools.ToolId
@@ -94,8 +93,7 @@ fun AppRoot(vm: LibraryVm) {
     var shownViewer by remember { mutableStateOf<ViewerTarget?>(null) }
     if (viewer != null) shownViewer = viewer
 
-    var openCollectionId by rememberSaveable { mutableStateOf<String?>(null) }
-    var openDevicePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var openFolderPath by rememberSaveable { mutableStateOf<String?>(null) }
 
     var menuDoc by remember { mutableStateOf<PdfDoc?>(null) }
     var detailsDoc by remember { mutableStateOf<PdfDoc?>(null) }
@@ -103,10 +101,10 @@ fun AppRoot(vm: LibraryVm) {
     var deleteTargets by remember { mutableStateOf<List<String>?>(null) }
     var moveTargets by remember { mutableStateOf<List<String>?>(null) }
     var newFolderFor by remember { mutableStateOf<List<String>?>(null) }
-    var folderMenu by remember { mutableStateOf<PdfCollection?>(null) }
-    var renameFolder by remember { mutableStateOf<PdfCollection?>(null) }
-    var deleteFolder by remember { mutableStateOf<PdfCollection?>(null) }
-    var addToFolderId by remember { mutableStateOf<String?>(null) }
+    var folderMenu by remember { mutableStateOf<File?>(null) }
+    var renameFolder by remember { mutableStateOf<File?>(null) }
+    var deleteFolder by remember { mutableStateOf<File?>(null) }
+    var addToFolderPath by remember { mutableStateOf<String?>(null) }
     var selectionMore by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var toolSheet by remember { mutableStateOf<ToolId?>(null) }
@@ -156,8 +154,7 @@ fun AppRoot(vm: LibraryVm) {
             pickPdf = { pickPdf.launch(arrayOf("application/pdf")) },
             newFolder = { newFolderFor = emptyList() },
             folderMenu = { folderMenu = it },
-            openCollection = { c -> openCollectionId = c.id; openDevicePath = null; tab = Tab.Folders; searchActive = false },
-            openDeviceFolder = { p -> openDevicePath = p; openCollectionId = null; tab = Tab.Folders; searchActive = false },
+            openFolder = { p -> openFolderPath = p; tab = Tab.Folders; searchActive = false },
             openSettings = { showSettings = true },
         )
     }
@@ -168,29 +165,26 @@ fun AppRoot(vm: LibraryVm) {
     val dockTotal = navInset + 8.dp + DockHeight
     val contentBottom by animateDpAsState(dockTotal + if (selecting) 78.dp else 0.dp, spring(0.85f, Spring.StiffnessMediumLow), label = "bottom")
 
-    val collection = vm.collections.firstOrNull { it.id == openCollectionId }
-    val deviceDocs = remember(openDevicePath, vm.sortedDocs) { openDevicePath?.let { p -> vm.sortedDocs.filter { it.folderPath == p } } }
-    val collectionDocs = remember(collection, vm.docs, vm.sortMode) { collection?.let { vm.docsIn(it) } ?: emptyList() }
-    val inCollection = tab == Tab.Folders && collection != null
+    val folderDocs = remember(openFolderPath, vm.docs, vm.sortMode) { openFolderPath?.let { vm.docsInFolder(it) } }
+    val openFolderIsMine = openFolderPath?.let { p -> vm.myFolders.any { it.absolutePath == p } } == true
 
     fun visiblePaths(): List<String> = when {
         searchActive && vm.query.isNotBlank() -> vm.searchResults.map { it.path }
         tab == Tab.Home -> vm.sortedDocs.map { it.path }
         tab == Tab.Recent -> vm.recentItems.map { it.first.path }
-        tab == Tab.Folders && collection != null -> collectionDocs.map { it.path }
-        tab == Tab.Folders && deviceDocs != null -> deviceDocs.map { it.path }
+        tab == Tab.Folders && folderDocs != null -> folderDocs.map { it.path }
         else -> emptyList()
     }
 
     BackHandler(enabled = selection.active) { selection.clear() }
     BackHandler(enabled = tab != Tab.Home && !selection.active && !searchActive && viewer == null) {
-        if (tab == Tab.Folders && (openCollectionId != null || openDevicePath != null)) { openCollectionId = null; openDevicePath = null }
+        if (tab == Tab.Folders && openFolderPath != null) openFolderPath = null
         else tab = Tab.Home
     }
 
     val tabScroll = when (tab) {
         Tab.Home -> homeGrid
-        Tab.Folders -> if (openCollectionId != null || openDevicePath != null) detailGrid else foldersGrid
+        Tab.Folders -> if (openFolderPath != null) detailGrid else foldersGrid
         Tab.Recent -> recentGrid
         else -> toolsGrid
     }
@@ -241,19 +235,12 @@ fun AppRoot(vm: LibraryVm) {
                                 Tab.Home -> LibraryPage(vm, homeGrid, selection, contentBottom, actions)
                                 Tab.Recent -> RecentPage(vm, recentGrid, selection, contentBottom, actions)
                                 Tab.Tools -> ToolsPage(toolsGrid, contentBottom, onSettings = { showSettings = true }) { toolPreselected = emptyList(); toolSheet = it }
-                                Tab.Folders -> when {
-                                    collection != null -> FolderDetailPage(
-                                        vm, collection.name, collectionDocs, true, detailGrid, selection, contentBottom, actions,
-                                        onBack = { openCollectionId = null },
-                                        onAddPdfs = { addToFolderId = collection.id },
-                                        onFolderOptions = { folderMenu = collection },
-                                    )
-                                    deviceDocs != null -> FolderDetailPage(
-                                        vm, File(openDevicePath!!).name, deviceDocs, false, detailGrid, selection, contentBottom, actions,
-                                        onBack = { openDevicePath = null }, onAddPdfs = null, onFolderOptions = null,
-                                    )
-                                    else -> FoldersPage(vm, foldersGrid, contentBottom, actions)
-                                }
+                                Tab.Folders -> if (folderDocs != null && openFolderPath != null) FolderDetailPage(
+                                    vm, File(openFolderPath!!).name, folderDocs, detailGrid, selection, contentBottom, actions,
+                                    onBack = { openFolderPath = null },
+                                    onAddPdfs = { addToFolderPath = openFolderPath },
+                                    onFolderOptions = if (openFolderIsMine) ({ folderMenu = File(openFolderPath!!) }) else null,
+                                ) else FoldersPage(vm, foldersGrid, contentBottom, actions)
                                 Tab.Search -> {}
                             }
                         }
@@ -288,9 +275,9 @@ fun AppRoot(vm: LibraryVm) {
                     onSelected = { key ->
                         when {
                             key == Tab.Search -> searchActive = true
-                            key != tab -> { tab = key; selection.clear(); openCollectionId = null; openDevicePath = null }
+                            key != tab -> { tab = key; selection.clear(); openFolderPath = null }
                             else -> {
-                                if (key == Tab.Folders) { openCollectionId = null; openDevicePath = null }
+                                if (key == Tab.Folders) openFolderPath = null
                                 scope.launch { tabScroll.animateScrollToItem(0) }
                             }
                         }
@@ -346,48 +333,54 @@ fun AppRoot(vm: LibraryVm) {
                 }
                 newFolderFor?.let { initial ->
                     PromptDialog(
-                        title = "New folder", message = if (initial.isEmpty()) null else "${initial.size} PDF${if (initial.size == 1) "" else "s"} will be added.",
-                        placeholder = "Folder name", confirmLabel = "Create",
+                        title = "New folder",
+                        message = if (initial.isEmpty()) null else "${initial.size} PDF${if (initial.size == 1) "" else "s"} will be moved into it.",
+                        placeholder = "Folder name", confirmLabel = if (initial.isEmpty()) "Create" else "Create & move",
                         onDismiss = { newFolderFor = null },
                         onConfirm = { name ->
-                            val c = vm.createCollection(name, initial)
-                            if (c != null) { if (initial.isNotEmpty()) { vm.toast("Added to “${c.name}”"); selection.clear() } else vm.toast("Folder “${c.name}” created") }
+                            vm.createFolder(name, initial)
+                            if (initial.isNotEmpty()) selection.clear()
                             newFolderFor = null
                         },
                     )
                 }
-                folderMenu?.let { c ->
+                folderMenu?.let { dir ->
+                    val n = vm.docsInFolder(dir.absolutePath).size
                     ActionSheet(
-                        c.name, "${c.paths.size} PDFs",
+                        dir.name, "$n PDF${if (n == 1) "" else "s"}",
                         listOf(
-                            SheetAction("Rename", "pencil.line") { renameFolder = c },
-                            SheetAction("Delete folder", "trash", destructive = true) { deleteFolder = c },
+                            SheetAction("Move PDFs here…", "folder.badge.plus") { addToFolderPath = dir.absolutePath },
+                            SheetAction("Rename", "pencil.line") { renameFolder = dir },
+                            SheetAction("Delete folder", "trash", destructive = true) { deleteFolder = dir },
                         ),
                         onDismiss = { folderMenu = null },
                     )
                 }
-                renameFolder?.let { c ->
+                renameFolder?.let { dir ->
                     PromptDialog(
-                        title = "Rename folder", initial = c.name, placeholder = "Folder name", confirmLabel = "Rename",
-                        onDismiss = { renameFolder = null }, onConfirm = { vm.renameCollection(c.id, it); renameFolder = null },
+                        title = "Rename folder", initial = dir.name, placeholder = "Folder name", confirmLabel = "Rename",
+                        onDismiss = { renameFolder = null },
+                        onConfirm = { vm.renameFolder(dir, it); if (openFolderPath == dir.absolutePath) openFolderPath = null; renameFolder = null },
                     )
                 }
-                deleteFolder?.let { c ->
+                deleteFolder?.let { dir ->
                     GlasmioAlertDialog(
                         onDismissRequest = { deleteFolder = null },
-                        title = "Delete “${c.name}”?", message = "Only the folder is removed. The PDFs inside stay on your device.",
+                        title = "Delete “${dir.name}”?",
+                        message = "Only an empty folder can be deleted, so no PDF is lost by accident. Move or delete the PDFs inside first.",
                         buttons = listOf(
                             GlasmioAlertButtonSpec("Cancel", { deleteFolder = null }, GlasmioAlertButtonRole.Cancel),
-                            GlasmioAlertButtonSpec("Delete", { vm.deleteCollection(c.id); if (openCollectionId == c.id) openCollectionId = null; deleteFolder = null }, GlasmioAlertButtonRole.Destructive),
+                            GlasmioAlertButtonSpec("Delete", { vm.deleteFolder(dir); if (openFolderPath == dir.absolutePath) openFolderPath = null; deleteFolder = null }, GlasmioAlertButtonRole.Destructive),
                         ),
                     )
                 }
-                addToFolderId?.let { id ->
-                    val c = vm.collections.firstOrNull { it.id == id }
-                    if (c != null) PdfPickerSheet(
-                        vm, title = "Add to “${c.name}”", multi = true, doneLabel = "Add", exclude = c.paths.toSet(),
-                        onDismiss = { addToFolderId = null },
-                        onDone = { vm.addToCollection(id, it.map { d -> d.path }); addToFolderId = null },
+                addToFolderPath?.let { path ->
+                    val dir = File(path)
+                    PdfPickerSheet(
+                        vm, title = "Move PDFs into “${dir.name}”", subtitle = "They leave their current folder and go into this one.",
+                        multi = true, doneLabel = "Move here", exclude = vm.docsInFolder(path).map { it.path }.toSet(),
+                        onDismiss = { addToFolderPath = null },
+                        onDone = { vm.moveDocs(it.map { d -> d.path }, dir); addToFolderPath = null },
                     )
                 }
                 vm.updateInfo?.let { info ->
@@ -414,9 +407,6 @@ fun AppRoot(vm: LibraryVm) {
                             toolPreselected = selection.paths.mapNotNull { byPath[it] }
                             toolSheet = ToolId.Merge
                             selection.clear()
-                        })
-                        if (inCollection && collection != null) add(SheetAction("Remove from this folder", "folder.badge.plus") {
-                            vm.removeFromCollection(collection.id, selection.paths.toList()); selection.clear()
                         })
                         add(SheetAction("Cancel selection", "xmark") { selection.clear() })
                     },

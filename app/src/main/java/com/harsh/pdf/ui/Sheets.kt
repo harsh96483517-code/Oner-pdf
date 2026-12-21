@@ -38,7 +38,6 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.harsh.pdf.LibraryVm
-import com.harsh.pdf.data.PdfCollection
 import com.harsh.pdf.data.PdfDoc
 import com.harsh.pdf.data.PdfOps
 import com.harsh.pdf.data.formatSize
@@ -226,20 +225,51 @@ fun ConfirmDeleteDialog(count: Int, onDismiss: () -> Unit, onConfirm: () -> Unit
 fun MoveToFolderSheet(
     vm: LibraryVm, paths: List<String>, onDismiss: () -> Unit, onNewFolder: () -> Unit, onMoved: () -> Unit = {},
 ) {
-    val colors = GlasmioTheme.colors
-    GlasmioBottomSheet(onDismissRequest = onDismiss, fitContent = true, title = "Move to folder") {
-        SheetTitle("Move to folder", "${paths.size} PDF${if (paths.size == 1) "" else "s"} · files stay where they are")
+    val mine = vm.myFolders
+    val others = remember(vm.deviceFolders, mine) {
+        val mineSet = mine.map { it.absolutePath }.toSet()
+        vm.deviceFolders.filter { it.first !in mineSet }
+    }
+    val counts = remember(vm.docs) { vm.docs.groupingBy { it.folderPath }.eachCount() }
+    GlasmioBottomSheet(onDismissRequest = onDismiss, title = "Move to folder") {
+        SheetTitle("Move to folder", "${paths.size} PDF${if (paths.size == 1) "" else "s"} will be moved out of their current folder")
         Spacer(Modifier.height(8.dp))
-        GlasmioGroupedList(Modifier.padding(horizontal = 16.dp)) {
-            GlasmioListRow(title = "New folder…", systemName = "folder.badge.plus", showTopSeparator = false, showDisclosure = false, onClick = { onDismiss(); onNewFolder() })
-            vm.collections.forEach { c: PdfCollection ->
-                GlasmioListRow(
-                    title = c.name, systemName = "folder", detail = "${c.paths.size}", showDisclosure = false,
-                    onClick = { onDismiss(); vm.addToCollection(c.id, paths); onMoved() },
-                )
+        LazyColumn(Modifier.heightIn(max = 480.dp).padding(horizontal = 16.dp)) {
+            item {
+                GlasmioGroupedList {
+                    GlasmioListRow(title = "New folder…", systemName = "folder.badge.plus", showTopSeparator = false, showDisclosure = false, onClick = { onDismiss(); onNewFolder() })
+                }
             }
+            if (mine.isNotEmpty()) {
+                item { Column { Spacer(Modifier.height(14.dp)); SectionLabel("MY FOLDERS") } }
+                item {
+                    GlasmioGroupedList {
+                        mine.forEachIndexed { i, dir ->
+                            GlasmioListRow(
+                                title = dir.name, systemName = "folder", detail = "${counts[dir.absolutePath] ?: 0}",
+                                showTopSeparator = i > 0, showDisclosure = false,
+                                onClick = { onDismiss(); vm.moveDocs(paths, dir); onMoved() },
+                            )
+                        }
+                    }
+                }
+            }
+            if (others.isNotEmpty()) {
+                item { Column { Spacer(Modifier.height(14.dp)); SectionLabel("OTHER FOLDERS ON THIS PHONE") } }
+                item {
+                    GlasmioGroupedList {
+                        others.forEachIndexed { i, (path, list) ->
+                            GlasmioListRow(
+                                title = File(path).name.ifEmpty { path }, systemName = "folder", detail = "${list.size}",
+                                showTopSeparator = i > 0, showDisclosure = false,
+                                onClick = { onDismiss(); vm.moveDocs(paths, File(path)); onMoved() },
+                            )
+                        }
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(16.dp)) }
         }
-        Spacer(Modifier.height(16.dp))
     }
 }
 

@@ -35,7 +35,7 @@ object PdfScanner {
             if (!found.containsKey(key)) found[key] = PdfDoc(key, f.length(), f.lastModified())
         }
 
-        importedDir(context).listFiles()?.forEach { if (it.name.endsWith(".pdf", true)) add(it) }
+        importedDir(context).walkTopDown().forEach { if (it.isFile && it.name.endsWith(".pdf", true)) add(it) }
         emit(ScanSnapshot(found.values.toList(), false))
 
         if (hasAllFilesAccess()) {

@@ -45,7 +45,6 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
     // ---- persisted user data
     private var data by mutableStateOf(store.load())
     val recents: List<RecentEntry> get() = data.recents
-    val collections: List<PdfCollection> get() = data.collections
     fun bookmarksOf(path: String): List<Int> = data.bookmarks[path].orEmpty()
 
     // ---- search
@@ -158,6 +157,8 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
                     if (snap.done) {
                         scannedOnce = true
                         pruneMissing()
+                        refreshMyFolders()
+                        migrateOldFolders()
                         startMetaIndexing()
                     }
                 }
@@ -178,9 +179,8 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
     private fun pruneMissing() {
         val alive = docs.map { it.path }.toHashSet()
         val newRecents = data.recents.filter { alive.contains(it.path) || File(it.path).exists() }
-        val newCollections = data.collections.map { c -> c.copy(paths = c.paths.filter { alive.contains(it) || File(it).exists() }) }
-        if (newRecents.size != data.recents.size || newCollections != data.collections) {
-            data = data.copy(recents = newRecents, collections = newCollections)
+        if (newRecents.size != data.recents.size) {
+            data = data.copy(recents = newRecents)
             persist()
         }
     }
@@ -207,10 +207,8 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun docsIn(collection: PdfCollection): List<PdfDoc> {
-        val byPath = docs.associateBy { it.path }
-        return sortMode.sort(collection.paths.mapNotNull { byPath[it] })
-    }
+    /** PDFs that really are inside the directory [path]. */
+    fun docsInFolder(path: String): List<PdfDoc> = sortMode.sort(docs.filter { it.folderPath == path })
 
     /** Real directories that contain PDFs, with their documents. */
     val deviceFolders: List<Pair<String, List<PdfDoc>>> by derivedStateOf {
@@ -252,45 +250,118 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
         persist()
     }
 
-    // ------------------------------------------------------------------ collections (virtual folders)
+    // ------------------------------------------------------------------ real folders (moving really moves the file)
 
-    fun createCollection(name: String, initial: List<String> = emptyList()): PdfCollection? {
-        val n = name.trim()
-        if (n.isEmpty()) return null
-        if (data.collections.any { it.name.equals(n, true) }) { toast("A folder named “$n” already exists", true); return null }
-        val c = PdfCollection(UUID.randomUUID().toString(), n, initial.distinct(), System.currentTimeMillis())
-        data = data.copy(collections = data.collections + c)
-        persist()
-        return c
+    /** Folders created by the app live under Documents/HARSH PDF. They are ordinary directories on the phone. */
+    var myFolders by mutableStateOf<List<File>>(emptyList()); private set
+
+    private fun cleanName(name: String): String = name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").trim('.', ' ')
+
+    fun foldersRoot(): File = FileOps.defaultOutputDir(getApplication())
+
+    fun refreshMyFolders() {
+        myFolders = foldersRoot().listFiles()
+            ?.filter { it.isDirectory && !it.name.startsWith(".") }
+            ?.sortedBy { it.name.lowercase(Locale.ROOT) } ?: emptyList()
     }
 
-    fun renameCollection(id: String, name: String) {
-        val n = name.trim()
-        if (n.isEmpty()) return
-        data = data.copy(collections = data.collections.map { if (it.id == id) it.copy(name = n) else it })
-        persist()
+    fun createFolder(name: String, thenMove: List<String> = emptyList()) {
+        val clean = cleanName(name)
+        if (clean.isEmpty()) return
+        scope.launch {
+            val dir = File(foldersRoot(), clean)
+            if (dir.exists()) { toast("A folder named “$clean” already exists", true); return@launch }
+            val ok = withContext(Dispatchers.IO) { dir.mkdirs() }
+            if (!ok) { toast("Could not create the folder", true); return@launch }
+            refreshMyFolders()
+            if (thenMove.isNotEmpty()) moveDocs(thenMove, dir) else toast("Folder “$clean” created")
+        }
     }
 
-    fun deleteCollection(id: String) {
-        data = data.copy(collections = data.collections.filterNot { it.id == id })
-        persist()
-        toast("Folder deleted. Your PDFs were not touched.")
+    fun renameFolder(dir: File, newName: String) {
+        val clean = cleanName(newName)
+        if (clean.isEmpty()) return
+        scope.launch {
+            val dst = File(dir.parentFile, clean)
+            if (dst.exists()) { toast("A folder with that name already exists", true); return@launch }
+            val ok = withContext(Dispatchers.IO) { dir.renameTo(dst) }
+            if (!ok) { toast("Could not rename the folder", true); return@launch }
+            val prefix = dir.absolutePath + "/"
+            remapPaths(docs.filter { it.path.startsWith(prefix) }.associate { it.path to dst.absolutePath + "/" + it.path.removePrefix(prefix) })
+            refreshMyFolders()
+            toast("Folder renamed")
+        }
     }
 
-    fun addToCollection(id: String, paths: List<String>) {
-        data = data.copy(collections = data.collections.map { c ->
-            if (c.id == id) c.copy(paths = (c.paths + paths).distinct()) else c
-        })
-        persist()
-        val name = data.collections.firstOrNull { it.id == id }?.name ?: "folder"
-        toast("${paths.size} PDF${if (paths.size == 1) "" else "s"} added to “$name”")
+    /** Only empty folders can be deleted, so a PDF is never lost by accident. */
+    fun deleteFolder(dir: File) {
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { dir.listFiles().isNullOrEmpty() && dir.delete() }
+            refreshMyFolders()
+            if (ok) toast("Folder deleted") else toast("The folder is not empty. Move or delete the PDFs inside first.", true)
+        }
     }
 
-    fun removeFromCollection(id: String, paths: List<String>) {
-        data = data.copy(collections = data.collections.map { c ->
-            if (c.id == id) c.copy(paths = c.paths - paths.toSet()) else c
-        })
+    /** Moves the PDFs out of whatever folder they are in and into [destDir]. */
+    fun moveDocs(paths: List<String>, destDir: File) {
+        if (paths.isEmpty()) return
+        if (!hasAccess) {
+            toast("Allow “All files access” (Settings → Storage & access) to move PDFs between folders.", true)
+            return
+        }
+        scope.launch {
+            busyText = "Moving…"
+            val results = withContext(Dispatchers.IO) { paths.map { p -> p to FileOps.move(getApplication(), File(p), destDir) } }
+            busyText = null
+            val moved = results.filter { (old, new) -> new != null && new.absolutePath != old }
+            val failed = results.count { it.second == null }
+            remapPaths(moved.associate { (old, new) -> old to new!!.absolutePath })
+            refreshMyFolders()
+            when {
+                failed > 0 -> toast("Moved ${moved.size} of ${paths.size}. $failed could not be moved (permission or storage problem).", true)
+                moved.isEmpty() -> toast("Already in “${destDir.name}”")
+                else -> toast("Moved ${moved.size} PDF${if (moved.size == 1) "" else "s"} to “${destDir.name}”")
+            }
+        }
+    }
+
+    /** After files changed place: update the library, history and bookmarks to the new paths. */
+    private fun remapPaths(map: Map<String, String>) {
+        if (map.isEmpty()) return
+        docs = docs.map { d ->
+            map[d.path]?.let { np -> File(np).let { f -> PdfDoc(np, f.length(), f.lastModified()) } } ?: d
+        }
+        data = data.copy(
+            recents = data.recents.map { r -> map[r.path]?.let { r.copy(path = it) } ?: r },
+            bookmarks = data.bookmarks.entries.associate { (k, v) -> (map[k] ?: k) to v },
+        )
         persist()
+        recomputeSearch()
+    }
+
+    /** Folders made by older versions were only groups. Turn them into real folders once, by really moving the PDFs. */
+    private fun migrateOldFolders() {
+        val old = data.collections
+        if (old.isEmpty() || !hasAccess) return
+        scope.launch {
+            val map = HashMap<String, String>()
+            withContext(Dispatchers.IO) {
+                val root = foldersRoot()
+                for (c in old) {
+                    val dir = File(root, cleanName(c.name).ifBlank { "Folder" })
+                    dir.mkdirs()
+                    for (p in c.paths) {
+                        val f = File(p)
+                        if (f.exists()) FileOps.move(getApplication(), f, dir)?.let { if (it.absolutePath != p) map[p] = it.absolutePath }
+                    }
+                }
+            }
+            remapPaths(map)
+            data = data.copy(collections = emptyList())
+            persist()
+            refreshMyFolders()
+            if (map.isNotEmpty()) toast("Your folders are now real folders: ${map.size} PDF${if (map.size == 1) "" else "s"} moved into them.")
+        }
     }
 
     // ------------------------------------------------------------------ delete / rename
@@ -335,7 +406,6 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
         data = data.copy(
             recents = data.recents.filterNot { it.path in gone },
             bookmarks = data.bookmarks - gone,
-            collections = data.collections.map { c -> c.copy(paths = c.paths.filterNot { it in gone }) },
         )
         gone.forEach { thumbs.forget(it) }
         persist()
@@ -351,7 +421,6 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
             data = data.copy(
                 recents = data.recents.map { if (it.path == doc.path) it.copy(path = newPath) else it },
                 bookmarks = data.bookmarks[doc.path]?.let { (data.bookmarks - doc.path) + (newPath to it) } ?: data.bookmarks,
-                collections = data.collections.map { c -> c.copy(paths = c.paths.map { if (it == doc.path) newPath else it }) },
             )
             persist()
             recomputeSearch()
@@ -370,17 +439,13 @@ class LibraryVm(app: Application) : AndroidViewModel(app) {
         searchJob = scope.launch {
             delay(120) // debounce typing
             val snapshotDocs = docs
-            val cols = data.collections
             val meta = HashMap(metaIndex)
             val result = withContext(Dispatchers.Default) {
                 val tokens = q.lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotEmpty() }
-                val inCollections = cols.flatMap { c -> c.paths.map { it to c.name.lowercase(Locale.ROOT) } }
-                    .groupBy({ it.first }, { it.second })
                 snapshotDocs.filter { d ->
                     val hay = buildString {
                         append(d.fileName.lowercase(Locale.ROOT)).append(' ')
                         append(d.folderName.lowercase(Locale.ROOT)).append(' ')
-                        inCollections[d.path]?.forEach { append(it).append(' ') }
                         meta[d.path]?.let { append(it.lowercase(Locale.ROOT)) }
                     }
                     tokens.all { hay.contains(it) }

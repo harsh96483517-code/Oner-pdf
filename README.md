@@ -15,6 +15,13 @@ App ek baar **“All files access”** maangti hai. Isse hi saare PDFs apne aap 
 delete/rename bina har baar system prompt ke chalte hain. Permission na do to bhi **Open a PDF** se
 single PDF dekh/edit sakte ho.
 
+## Folders = asli folders
+- "Move to folder" ab **file ko sach me move karta hai**: PDF purane folder se nikal kar naye folder me chali jaati hai (same naam ho to `name (2).pdf`).
+- Naye folders `Documents/HARSH PDF/<naam>` me bante hain. Kisi bhi folder me "+" se PDFs move kar sakte ho.
+- Folder tabhi delete hota hai jab khaali ho (koi PDF galti se na jaaye).
+- Move/rename ke liye "All files access" chahiye.
+- Purane (sirf group wale) folders pehli baar apne aap asli folders me convert hote hain aur unki PDFs sach me move ho jaati hain.
+
 ## Glasmio apne aap update (Liquid Glass engine)
 - `glasmio.version` file batati hai kaunsa Glasmio use ho: `latest` (default, naya release), `v0.1.7` jaisa pinned tag, ya `bundled` (repo wali copy).
 - Har build se pehle `scripts/update_glasmio.py` `github.com/NEORUAA/Glasmio` ka release download karta hai, zaroori modules `glasmio/` me daalta hai,
