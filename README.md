@@ -15,6 +15,11 @@ App ek baar **“All files access”** maangti hai. Isse hi saare PDFs apne aap 
 delete/rename bina har baar system prompt ke chalte hain. Permission na do to bhi **Open a PDF** se
 single PDF dekh/edit sakte ho.
 
+## APK size
+- Release build ab R8 + resource shrinking + sirf ARM ABIs + WebP images ke saath banta hai. Detail: `docs/APK-SIZE-AUDIT.md`.
+- Har Actions run ke Summary me "APK size report" aata hai (kaunsa hissa kitna, pichle release se kitna kam/zyada).
+- Agar optimized build me app crash kare: `build.mode` file me `safe` likh do, aur push karo. Wo shrinking band karke build karta hai.
+
 ## Folders = asli folders
 - "Move to folder" ab **file ko sach me move karta hai**: PDF purane folder se nikal kar naye folder me chali jaati hai (same naam ho to `name (2).pdf`).
 - Naye folders `Documents/HARSH PDF/<naam>` me bante hain. Kisi bhi folder me "+" se PDFs move kar sakte ho.

@@ -15,7 +15,10 @@ subprojects {
     plugins.withId("com.android.library") {
         configure<LibraryExtension> {
             compileSdk { version = release(compileSdkMajor) { minorApiLevel = compileSdkMinor } }
-            defaultConfig { minSdk = 31 }
+            defaultConfig {
+                minSdk = 31
+                ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+            }
             compileOptions {
                 sourceCompatibility = JavaVersion.VERSION_21
                 targetCompatibility = JavaVersion.VERSION_21

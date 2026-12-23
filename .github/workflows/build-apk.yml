@@ -49,19 +49,44 @@ jobs:
       - name: Install Android SDK parts
         run: sdkmanager "platforms;${ANDROID_PLATFORM:-android-37.1}" 'build-tools;37.0.0' "ndk;${NDK_VERSION:-27.1.12297006}" "cmake;${CMAKE_VERSION:-3.22.1}"
       - run: chmod +x gradlew
+      # build.mode: "optimized" (default: R8 + resource shrinking + ABI/locale filters) or "safe" (no shrinking).
+      - name: Read build mode
+        run: |
+          MODE=$(tr -d '[:space:]' < build.mode 2>/dev/null || echo optimized)
+          echo "Build mode: $MODE"
+          if [ "$MODE" = "safe" ]; then echo "GRADLE_EXTRA=-PsafeBuild=true" >> "$GITHUB_ENV"; else echo "GRADLE_EXTRA=" >> "$GITHUB_ENV"; fi
       - name: Build release APK
         id: build_new
         continue-on-error: true
-        run: ./gradlew :app:assembleRelease -PappVersionCode=${{ github.run_number }} -PappVersionName=${{ env.VERSION_NAME }} --console=plain --stacktrace
+        run: ./gradlew :app:assembleRelease -PappVersionCode=${{ github.run_number }} -PappVersionName=${{ env.VERSION_NAME }} $GRADLE_EXTRA --console=plain --stacktrace
       # A new Glasmio release may rename an API. Instead of a broken build, go back to the bundled, known-good copy.
       - name: New Glasmio did not build - retry with the bundled Glasmio
+        id: build_bundled
         if: steps.build_new.outcome == 'failure'
+        continue-on-error: true
         run: |
           echo "::warning::The build with Glasmio ${GLASMIO_TAG:-bundled} failed. Falling back to the Glasmio copy stored in the repo."
           git checkout -- . && git clean -fd
           sdkmanager 'platforms;android-37.1' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
           echo "GLASMIO_TAG=$(cat app/src/main/assets/glasmio_version.txt)" >> "$GITHUB_ENV"
-          ./gradlew :app:assembleRelease -PagpVersion=9.4.1 -PcompileSdkMajor=37 -PcompileSdkMinor=1 -PappVersionCode=${{ github.run_number }} -PappVersionName=${{ env.VERSION_NAME }} --console=plain --stacktrace
+          ./gradlew :app:assembleRelease -PagpVersion=9.4.1 -PcompileSdkMajor=37 -PcompileSdkMinor=1 -PappVersionCode=${{ github.run_number }} -PappVersionName=${{ env.VERSION_NAME }} $GRADLE_EXTRA --console=plain --stacktrace
+      # Last resort: the optimisations (R8, resource shrinking) themselves are the problem -> build without them.
+      - name: Optimised build failed - last resort, build without shrinking
+        if: steps.build_new.outcome == 'failure' && steps.build_bundled.outcome == 'failure'
+        run: |
+          echo "::warning::Optimised build failed twice. Building the safe (unshrunk) APK instead."
+          ./gradlew :app:assembleRelease -PagpVersion=9.4.1 -PcompileSdkMajor=37 -PcompileSdkMinor=1 -PappVersionCode=${{ github.run_number }} -PappVersionName=${{ env.VERSION_NAME }} -PsafeBuild=true --console=plain --stacktrace
+      - name: APK size report
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/apk_report.py app/build/outputs/apk/release/app-release.apk app/build/outputs/mapping/release/mapping.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-size-report
+          path: |
+            apk-size-report.md
+            app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: ignore
       - name: Name the APK
         run: cp app/build/outputs/apk/release/app-release.apk HARSH-PDF-v${{ env.VERSION_NAME }}.apk
       - uses: actions/upload-artifact@v4
@@ -80,6 +105,7 @@ jobs:
             ${{ github.event.head_commit.message || 'New build of HARSH PDF.' }}
 
             Liquid Glass engine: Glasmio ${{ env.GLASMIO_TAG || 'v0.1.6 (bundled)' }}
+            APK size: ${{ env.APK_SIZE_MB }} MB
           files: HARSH-PDF-v${{ env.VERSION_NAME }}.apk
           make_latest: true
       - uses: actions/upload-artifact@v4

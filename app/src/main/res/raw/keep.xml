@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Resource shrinking hints.
+     Glasmio ships six large "tapback" reaction images (about 2.1 MB) for a chat-bubble component that HARSH PDF does not use.
+     They are dropped from the APK. Nothing in the app references them. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:discard="@drawable/glasmio_tapback_*,@drawable/glasmio_listening_*,@drawable/glasmio_adaptive_audio" />
